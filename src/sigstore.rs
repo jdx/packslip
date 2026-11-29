@@ -302,7 +302,43 @@ pub fn sign(signer: Signer, statement: &[u8]) -> Result<String, Error> {
             bundle.into_bundle()
         }
     };
+    wait_for_integrated_time(&bundle, jiff::Timestamp::now());
     bundle.to_json().map_err(|e| Error::Sign(e.to_string()))
+}
+
+/// The longest [`sign`] waits for the local clock to reach a log entry's
+/// integrated time.
+#[cfg(feature = "sign")]
+const MAX_INTEGRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Rekor stamps an entry with its own clock, and a verifier rejects an
+/// entry integrated after its own current time, with no allowance for
+/// skew. A signer whose clock trails Rekor's by a fraction of a second
+/// would then see the bundle it just made as future-dated if it verified
+/// it straight away, as `packslip create` and the action do. Waiting here
+/// until the local clock reaches the entry's integrated time removes that
+/// race without loosening verification. The wait is capped: a clock
+/// further behind than [`MAX_INTEGRATION_WAIT`] is a fault verification
+/// should report.
+#[cfg(feature = "sign")]
+fn wait_for_integrated_time(bundle: &Bundle, now: jiff::Timestamp) {
+    if let Some(wait) = integration_wait(bundle, now) {
+        std::thread::sleep(wait);
+    }
+}
+
+/// How long until `now` reaches the latest integrated time in `bundle`,
+/// capped at [`MAX_INTEGRATION_WAIT`]; none when it already has.
+#[cfg(feature = "sign")]
+fn integration_wait(bundle: &Bundle, now: jiff::Timestamp) -> Option<std::time::Duration> {
+    let latest = bundle
+        .verification_material
+        .tlog_entries
+        .iter()
+        .filter_map(|e| e.integrated_time)
+        .max()?;
+    let ahead = std::time::Duration::try_from(latest.duration_since(now)).ok()?;
+    (!ahead.is_zero()).then(|| ahead.min(MAX_INTEGRATION_WAIT))
 }
 
 /// Who a consumer accepts as a keyless signer.
@@ -754,6 +790,38 @@ mod tests {
     #[test]
     fn embedded_trusted_root_parses() {
         trusted_root(None).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "sign")]
+    fn signing_waits_for_the_clock_to_reach_the_integrated_time() {
+        let bundle = Bundle::from_json(include_str!(
+            "../packages/packslip/test/mise-2026.10.11.sigstore.json"
+        ))
+        .unwrap();
+        let integrated = jiff::Timestamp::from_second(1792059175).unwrap();
+        let at = |offset_ms: i64| {
+            integrated
+                .checked_add(jiff::SignedDuration::from_millis(offset_ms))
+                .unwrap()
+        };
+        // A clock 200 ms behind Rekor's waits out the difference.
+        assert_eq!(
+            integration_wait(&bundle, at(-200)),
+            Some(std::time::Duration::from_millis(200))
+        );
+        // A clock at or past the integrated time does not wait.
+        assert_eq!(integration_wait(&bundle, at(0)), None);
+        assert_eq!(integration_wait(&bundle, at(1500)), None);
+        // A clock far behind waits only so long, and verification reports it.
+        assert_eq!(
+            integration_wait(&bundle, at(-60_000)),
+            Some(MAX_INTEGRATION_WAIT)
+        );
+        // An unlogged bundle has nothing to wait for.
+        let mut unlogged = bundle.clone();
+        unlogged.verification_material.tlog_entries.clear();
+        assert_eq!(integration_wait(&unlogged, at(-200)), None);
     }
 
     #[test]
