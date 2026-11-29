@@ -795,11 +795,9 @@ mod tests {
     #[test]
     #[cfg(feature = "sign")]
     fn signing_waits_for_the_clock_to_reach_the_integrated_time() {
-        let bundle = Bundle::from_json(include_str!(
-            "../packages/packslip/test/mise-2026.10.11.sigstore.json"
-        ))
-        .unwrap();
-        let integrated = jiff::Timestamp::from_second(1792059175).unwrap();
+        let bundle =
+            Bundle::from_json(include_str!("../tests/fixtures/hk-v2.3.0.sigstore.json")).unwrap();
+        let integrated = jiff::Timestamp::from_second(1790452761).unwrap();
         let at = |offset_ms: i64| {
             integrated
                 .checked_add(jiff::SignedDuration::from_millis(offset_ms))
