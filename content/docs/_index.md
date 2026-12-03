@@ -46,6 +46,8 @@ needs beyond the defaults.
   commands, and OS or glibc versions the host must provide.
 - [Release recipes](/docs/recipes/): complete configurations for a Rust, Go,
   monorepo, or desktop release.
+- [Publish a GoReleaser release](/docs/goreleaser/): add the packslip action
+  after GoReleaser to sign a release bundle for the archives it built.
 - [Manage release lists](/docs/release-lists/): withdraw releases, mark
   security fixes, recommend a default version, and list a domain project's
   releases.

@@ -133,7 +133,7 @@ def check_links(site):
     required += [f"docs/{name}/index.html" for name in (
         "release-workflow", "install", "getting-started", "trust", "comparison",
         "publishing", "other-ci", "describing-releases", "resources", "host-requirements", "recipes",
-        "release-lists", "self-hosting", "move-to-domain", "go",
+        "goreleaser", "release-lists", "self-hosting", "move-to-domain", "go",
         "bootstrap", "verifying", "verify-script", "mise",
         "installers", "rust", "verify-js", "libraries", "distributions", "compatibility",
         "actions", "release-toml", "glossary", "who-is-using-packslip",

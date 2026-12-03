@@ -25,7 +25,9 @@ path exists, or derive host requirements.
 
 The module is not a GoReleaser adapter or a release CLI. Mapping
 GoReleaser configuration, discovering archives, and uploading files belong
-in an adapter owned by the release tool or its users.
+in an adapter owned by the release tool or its users. To describe a
+GoReleaser release without writing one, see
+[Publish a GoReleaser release](/docs/goreleaser/).
 
 ## Add the module
 
