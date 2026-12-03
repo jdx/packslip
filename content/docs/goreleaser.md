@@ -108,6 +108,10 @@ packslip show packslip/packslip.sigstore.json
 ```
 
 - `--snapshot` builds the archives without a tag and publishes nothing.
+- The last arguments are the archives. Remove the glob for a format you
+  do not build, such as `dist/*.zip` without a Windows build. Most shells
+  pass an unmatched glob on as a file name, and `create` stops with
+  `No such file or directory`.
 - The `packslip` flags are those of
   [Several platforms, from release to verification](/docs/recipes/#several-platforms-from-release-to-verification),
   which explains each one. The trial bundle is not a release people can
