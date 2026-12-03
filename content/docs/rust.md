@@ -26,11 +26,11 @@ This verify-only build keeps the statement types, `verify`,
 `select_resources`. It omits the statement generator, archive readers,
 executable inspection, signing, schema generation, and the CLI.
 
-The examples also use `serde_json` and a `jiff::Timestamp` from jiff 0.2,
+The examples also use `serde_json` and a `jiff::Timestamp` from jiff 1,
 the version packslip uses. The crate re-exports neither:
 
 ```sh
-cargo add serde_json jiff@0.2
+cargo add serde_json jiff@1
 ```
 
 The crate needs Rust 1.93 or newer. It shares the CLI's version
