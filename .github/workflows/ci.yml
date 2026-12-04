@@ -28,6 +28,9 @@ jobs:
         with:
           cache: false
       - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
+        with:
+          # Temporary, to check the cache on this pull request. Removed before merge.
+          save-on-pull-request: true
       - run: cargo fmt --all -- --check
       - run: python3 -B -m unittest discover -s tests -p 'release_candidate_test.py'
       - run: cargo clippy --all-features --all-targets -- -D warnings
