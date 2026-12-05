@@ -1,0 +1,80 @@
+{
+  "assets": {
+    "install.ps1": {
+      "sha256": "d93f59f243de6fd21407dbb1f000390fe879bdc52b5989055268ddd7de4cf320",
+      "size": 4723
+    },
+    "install.sh": {
+      "sha256": "039cae43a5420f66a220ee202e26257b7d7a5456abad036f7ad373613cd57ff1",
+      "size": 5411
+    },
+    "packslip-v1.11.7-darwin-arm64": {
+      "sha256": "351a9c1fcbefb12bff64afb0e4b7ef5d3ff22b1bf5731ddf27102f75e2580f33",
+      "size": 10589600
+    },
+    "packslip-v1.11.7-darwin-arm64.tar.xz": {
+      "sha256": "b6b4eafb7bd42d7fbb4b024451551325fa0e7839057a071b043007d4613dffaf",
+      "size": 3255548
+    },
+    "packslip-v1.11.7-linux-arm64": {
+      "sha256": "06d73513a496bddf23c254a87c7f2ec14c106c3b20c2a2a26300c9a8f16981d9",
+      "size": 10436272
+    },
+    "packslip-v1.11.7-linux-arm64.tar.xz": {
+      "sha256": "b229714309c03f642adefd334c6d4495bbefd0f906d111d41d6ed8b7401ab66d",
+      "size": 3381400
+    },
+    "packslip-v1.11.7-linux-x64": {
+      "sha256": "ff1daffd9fe3fd1b84760bd182f0d804db7933fc54b17f30706ba064c7f2ef94",
+      "size": 13132008
+    },
+    "packslip-v1.11.7-linux-x64.tar.xz": {
+      "sha256": "5e0ef1f1c401fa601636e7eaa5d255334f6cc7b48421109cf523cd82d66d840f",
+      "size": 3969184
+    },
+    "packslip-v1.11.7-windows-arm64.exe": {
+      "sha256": "67e3dd2de08d7d062e11ab88d8fc854cb20874cd53be343b8391d9dfe40cd3be",
+      "size": 11195392
+    },
+    "packslip-v1.11.7-windows-arm64.zip": {
+      "sha256": "7a2b849f2bbb8bf2ce37224ee83cb826e36d784d584eb9ed4ad1f2550ca2b025",
+      "size": 4952305
+    },
+    "packslip-v1.11.7-windows-x64.exe": {
+      "sha256": "331d2ff90d78b7aeda59554d521c0d283126ed261a8b8c39b0af9ba5b0058004",
+      "size": 12782080
+    },
+    "packslip-v1.11.7-windows-x64.zip": {
+      "sha256": "80f171733b6dda65fd5ef949b67a71498e8f7807706b3a16feb547804a2aea42",
+      "size": 5229240
+    },
+    "packslip.1": {
+      "sha256": "44e45fcf0dc03e102c95eb453ccb1209b47ff993ef7a1345e495900ea8bd22c8",
+      "size": 33067
+    },
+    "packslip.bash": {
+      "sha256": "9936ba979b7d97b0527e3e499134699b88d1bd97118890dd12e508e8b81f6102",
+      "size": 5610
+    },
+    "packslip.fish": {
+      "sha256": "941defabcf9b07af72dca1afe505862148961f4a99ff1c83c434fbf6c1de91e9",
+      "size": 3455
+    },
+    "packslip.powershell": {
+      "sha256": "e84e4058ab2575ed68b5e4c65c62f1acc23b11bd026673a75e42e42202674439",
+      "size": 4766
+    },
+    "packslip.usage.kdl": {
+      "sha256": "fa35a38112d2fb1c5814ed9be0be7504d0dee8c3baa4b0d1c3f867c84fe9a504",
+      "size": 40222
+    },
+    "packslip.zsh": {
+      "sha256": "cd3221287f7d983689680b5b7e6a4b4f3783517f3e69d76abad598632eea1f15",
+      "size": 5878
+    }
+  },
+  "run_id": 47461141898,
+  "schema": 1,
+  "source_commit": "56249958d8972a21fb0c3a743fee7d87cdc4078b",
+  "version": "1.11.7"
+}
