@@ -2396,3 +2396,142 @@ fn create_writes_published_at_in_utc() {
         "{err}"
     );
 }
+
+/// A signing_config.json naming `rekor` as its Rekor log at API version
+/// `rekor_major`, or no log at all for `None`.
+fn signing_config(rekor: Option<(&str, u32)>) -> String {
+    let endpoint = |url: &str, major: u32| {
+        serde_json::json!({
+            "url": url,
+            "majorApiVersion": major,
+            "validFor": {"start": "2020-01-01T00:00:00Z"},
+        })
+    };
+    let mut config = serde_json::json!({
+        "mediaType": "application/vnd.dev.sigstore.signingconfig.v0.2+json",
+        "caUrls": [endpoint("https://fulcio.example.com", 1)],
+        "tsaUrls": [endpoint("https://tsa.example.com/api/v1/timestamp", 1)],
+        "tsaConfig": {"selector": "ANY"},
+    });
+    if let Some((url, major)) = rekor {
+        config["rekorTlogUrls"] = serde_json::json!([endpoint(url, major)]);
+        config["rekorTlogConfig"] = serde_json::json!({"selector": "ANY"});
+    }
+    config.to_string()
+}
+
+#[test]
+fn signing_config_sends_a_key_signature_to_its_rekor() {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (code, _, err) = packslip(d, &["keygen", "-o", "release.key"]);
+    assert_eq!(code, 0, "{err}");
+    std::fs::write(d.join("tool.tar.xz"), b"tool").unwrap();
+
+    // A stand-in Rekor that records the request and refuses it, so the
+    // test needs no network and shows where the entry was sent.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let rekor = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let mut stream = stream;
+        stream
+            .write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .unwrap();
+        (request_line, String::from_utf8(body).unwrap())
+    });
+
+    std::fs::write(
+        d.join("signing_config.json"),
+        signing_config(Some((&rekor, 1))),
+    )
+    .unwrap();
+    let (code, _, err) = packslip(
+        d,
+        &[
+            "create",
+            "--project",
+            "tool.example.com",
+            "--version",
+            "1.0.0",
+            "--key",
+            "release.key",
+            "--signing-config",
+            "signing_config.json",
+            "tool.tar.xz",
+        ],
+    );
+    let (request_line, body) = server.join().unwrap();
+    assert_ne!(code, 0);
+    assert!(err.contains("transparency log"), "{err}");
+    assert!(
+        request_line.starts_with("POST /api/v1/log/entries "),
+        "{request_line}"
+    );
+    let entry: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(entry["kind"], "dsse", "{body}");
+}
+
+#[test]
+fn signing_config_must_list_a_rekor_v1_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let (code, _, err) = packslip(d, &["keygen", "-o", "release.key"]);
+    assert_eq!(code, 0, "{err}");
+    std::fs::write(d.join("tool.tar.xz"), b"tool").unwrap();
+    let create = |config: &str, extra: &[&str]| {
+        std::fs::write(d.join("signing_config.json"), config).unwrap();
+        let mut args = vec![
+            "create",
+            "--project",
+            "tool.example.com",
+            "--version",
+            "1.0.0",
+            "--key",
+            "release.key",
+            "--signing-config",
+            "signing_config.json",
+        ];
+        args.extend_from_slice(extra);
+        args.push("tool.tar.xz");
+        packslip(d, &args)
+    };
+
+    // A Rekor v2 log alone, or no log at all, as GitHub's instance has.
+    for config in [
+        signing_config(Some(("https://rekor-v2.example.com", 2))),
+        signing_config(None),
+    ] {
+        let (code, _, err) = create(&config, &[]);
+        assert_ne!(code, 0);
+        assert!(err.contains("no current Rekor v1 log"), "{err}");
+        assert!(!d.join("packslip.sigstore.json").exists());
+    }
+
+    let (code, _, err) = create("{}", &[]);
+    assert_ne!(code, 0);
+    assert!(err.contains("signing config"), "{err}");
+
+    let config = signing_config(Some(("https://rekor.example.com", 1)));
+    let (code, _, err) = create(&config, &["--no-log"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("conflicts with --no-log"), "{err}");
+}

@@ -210,6 +210,44 @@ Keep `--no-log` for air-gapped releases and local trials
 [Transparency log and unlogged bundles](/docs/trust/#transparency-log-and-unlogged-bundles)
 says which consumers accept them.
 
+## Sign with a private Sigstore instance
+
+By default, keyless signatures are certified by Sigstore's public Fulcio,
+and every logged signature goes to its public Rekor. Both publish what
+they record. A keyless certificate names the repository, workflow, and
+tag, so the public log lists every repository that signs a release, private
+ones included.
+
+If your organization runs its own Fulcio and Rekor, sign against them with
+`--signing-config`, giving the instance's Sigstore `signing_config.json`,
+such as one `cosign signing-config create` writes:
+
+```sh
+packslip create \
+  --project github.com/acme/internal-tool \
+  --version 1.2.3 \
+  --bin internal-tool \
+  --url-base https://github.com/acme/internal-tool/releases/download/v1.2.3 \
+  --signing-config signing_config.json \
+  --out dist \
+  dist/internal-tool-1.2.3-linux-x64.tar.gz
+```
+
+The signature, and for a keyless signature the certificate, are then
+recorded only in your instance's log. `--signing-config` works with
+keyless signing and with `--key`, and `packslip releases` takes it too.
+
+The config must list a Rekor v1 log, even if it also lists a v2 one.
+packslip records signatures as Rekor v1 DSSE entries, and Rekor v2 cannot
+log an Ed25519 key signature. A config that lists no log, such as GitHub's
+instance for private repositories, is refused: keyless signatures must be
+logged.
+
+Consumers verify against your instance's `trusted_root.json`, not
+Sigstore's. Give it to `packslip verify` and `packslip install` with
+`--trusted-root`. A consumer that has only Sigstore's public trust root
+refuses your releases.
+
 ## Link build provenance
 
 Build provenance describes how an artifact was built. `packslip create`

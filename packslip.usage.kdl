@@ -30,7 +30,7 @@ Create and sign the release bundle for a release
 
 Hash local artifacts, infer each one's platform and format from its file name, and write the signed bundle into the --out directory. No files are uploaded. A release.toml passed with --manifest describes per-artifact executables, formats, requirements, and resources. Scalar flags, such as --project, --version, --url-base, and --source-repo, override its release-level values. --bin, --resource, --require, and --provenance add to its values. A file given as an argument that release.toml also lists keeps its release.toml entry.
 
-Signing is keyless by default, with the OIDC token in SIGSTORE_ID_TOKEN or else the CI job's own identity, which on GitHub Actions needs the `id-token: write` permission. --key signs with a key from `packslip keygen` instead. Every signature is recorded in the Rekor transparency log unless --no-log is passed with --key.
+Signing is keyless by default, with the OIDC token in SIGSTORE_ID_TOKEN or else the CI job's own identity, which on GitHub Actions needs the `id-token: write` permission. --key signs with a key from `packslip keygen` instead. Every signature is recorded in the Rekor transparency log unless --no-log is passed with --key. Signatures go to the public-good Sigstore instance unless --signing-config names another.
 
 See https://packslip.dev/docs/describing-releases/ for release.toml and more examples.
 """#
@@ -70,6 +70,14 @@ Record no Rekor transparency log entry for a key signature
 
 Needs --key, since keyless signatures are always logged. Consumers must then pass --allow-unlogged.
 """#
+    }
+    flag --signing-config help="Sign with the Sigstore instance this signing_config.json describes instead of the public-good one" help_heading=Signing {
+        long_help #"""
+Sign with the Sigstore instance this signing_config.json describes instead of the public-good one
+
+A private Sigstore deployment's config, such as one `cosign signing-config create` writes, names its Fulcio CA and Rekor log, so the signature and the signer's identity are recorded only in that log. It must list a Rekor v1 log. Consumers verify with that instance's trusted_root.json, passed as --trusted-root. Conflicts with --no-log.
+"""#
+        arg <SIGNING_CONFIG>
     }
     flag "-o --out" help="Directory to write the bundle into, created if missing" help_heading=Output default=. {
         long_help #"""
@@ -198,6 +206,7 @@ Without a platform suffix, create infers the platform from the file name. Give a
     }
     complete manifest type=path
     complete key type=path
+    complete signing_config type=path
     example #"""
 packslip create \
         --project github.com/owner/mytool \
@@ -492,6 +501,14 @@ Record no Rekor transparency log entry for a key signature
 Needs --key, since keyless signatures are always logged. Consumers must then pass --allow-unlogged.
 """#
     }
+    flag --signing-config help="Sign with the Sigstore instance this signing_config.json describes instead of the public-good one" help_heading=Signing {
+        long_help #"""
+Sign with the Sigstore instance this signing_config.json describes instead of the public-good one
+
+A private Sigstore deployment's config, such as one `cosign signing-config create` writes, names its Fulcio CA and Rekor log, so the signature and the signer's identity are recorded only in that log. It must list a Rekor v1 log. Consumers verify with that instance's trusted_root.json, passed as --trusted-root. Conflicts with --no-log.
+"""#
+        arg <SIGNING_CONFIG>
+    }
     flag --no-pin-workflow help="Write identity.pin_workflow: false into the list, as `packslip create --no-pin-workflow` does for a release" help_heading=Signing {
         long_help #"""
 Write identity.pin_workflow: false into the list, as `packslip create --no-pin-workflow` does for a release
@@ -509,6 +526,7 @@ Consumers fetch a list only from its .well-known path, never under this default 
     }
     flag "-h --help" help="Print help" action=help builtin=#true
     complete key type=path
+    complete signing_config type=path
     example #"""
 packslip releases \
         --project mytool.example.com \

@@ -603,6 +603,24 @@ fn signer(key: &Option<PathBuf>, sign: Option<SignWith>, no_log: bool) -> Result
     }
 }
 
+/// The Sigstore instance to sign with: --signing-config's, else the
+/// public-good one.
+#[cfg(all(feature = "create", feature = "manifest"))]
+fn signing_instance(signing_config: Option<&Path>, no_log: bool) -> Result<sigstore::Instance> {
+    let Some(path) = signing_config else {
+        return Ok(sigstore::Instance::public_good()?);
+    };
+    if no_log {
+        bail!(
+            "--signing-config names the log to record the signature in; it conflicts with --no-log"
+        );
+    }
+    let json =
+        std::fs::read_to_string(path).wrap_err_with(|| format!("reading {}", path.display()))?;
+    sigstore::Instance::from_signing_config(&json)
+        .wrap_err_with(|| format!("reading {}", path.display()))
+}
+
 /// Create and sign the release bundle for a release
 ///
 /// Hash local artifacts, infer each one's platform and format from its file
@@ -618,7 +636,8 @@ fn signer(key: &Option<PathBuf>, sign: Option<SignWith>, no_log: bool) -> Result
 /// or else the CI job's own identity, which on GitHub Actions needs the
 /// `id-token: write` permission. --key signs with a key from `packslip
 /// keygen` instead. Every signature is recorded in the Rekor transparency
-/// log unless --no-log is passed with --key.
+/// log unless --no-log is passed with --key. Signatures go to the
+/// public-good Sigstore instance unless --signing-config names another.
 ///
 /// See https://packslip.dev/docs/describing-releases/ for release.toml and
 /// more examples.
@@ -689,6 +708,17 @@ struct Create {
     /// must then pass --allow-unlogged.
     #[usage(long, help_heading = "Signing")]
     no_log: bool,
+    /// Sign with the Sigstore instance this signing_config.json describes
+    /// instead of the public-good one
+    ///
+    /// A private Sigstore deployment's config, such as one `cosign
+    /// signing-config create` writes, names its Fulcio CA and Rekor log, so
+    /// the signature and the signer's identity are recorded only in that
+    /// log. It must list a Rekor v1 log. Consumers verify with that
+    /// instance's trusted_root.json, passed as --trusted-root. Conflicts
+    /// with --no-log.
+    #[usage(long, value_hint = usage_rs::ValueHint::FilePath, help_heading = "Signing")]
+    signing_config: Option<PathBuf>,
     /// Directory to write the bundle into, created if missing
     ///
     /// The bundle is packslip.sigstore.json, or packslip.TOOL.sigstore.json
@@ -1094,6 +1124,7 @@ impl RunWith<BinInfo> for Create {
             bail!("--evidence describes what a repackager checked; pass --attested-by repackager");
         }
         let signer = signer(&self.key, self.sign, self.no_log)?;
+        let instance = signing_instance(self.signing_config.as_deref(), self.no_log)?;
         let mut urls = std::collections::BTreeMap::new();
         for spec in &self.url {
             let Some((name, url)) = spec.split_once('=') else {
@@ -1331,7 +1362,7 @@ impl RunWith<BinInfo> for Create {
             )
         })?;
         let identity = created.statement.predicate.identity.clone();
-        let bundle = sigstore::sign(signer, &created.document)?;
+        let bundle = sigstore::sign_with(signer, &created.document, &instance)?;
         std::fs::create_dir_all(&self.out)
             .wrap_err_with(|| format!("creating {}", self.out.display()))?;
         let path = self.out.join(bundle_name(&project));
@@ -1523,6 +1554,17 @@ struct Releases {
     /// must then pass --allow-unlogged.
     #[usage(long, help_heading = "Signing")]
     no_log: bool,
+    /// Sign with the Sigstore instance this signing_config.json describes
+    /// instead of the public-good one
+    ///
+    /// A private Sigstore deployment's config, such as one `cosign
+    /// signing-config create` writes, names its Fulcio CA and Rekor log, so
+    /// the signature and the signer's identity are recorded only in that
+    /// log. It must list a Rekor v1 log. Consumers verify with that
+    /// instance's trusted_root.json, passed as --trusted-root. Conflicts
+    /// with --no-log.
+    #[usage(long, value_hint = usage_rs::ValueHint::FilePath, help_heading = "Signing")]
+    signing_config: Option<PathBuf>,
     /// Write identity.pin_workflow: false into the list, as `packslip create
     /// --no-pin-workflow` does for a release
     ///
@@ -1544,6 +1586,7 @@ impl RunWith<BinInfo> for Releases {
 
     fn run_with(self, _: BinInfo) -> Self::Output {
         let signer = signer(&self.key, self.sign, self.no_log)?;
+        let instance = signing_instance(self.signing_config.as_deref(), self.no_log)?;
         let mut pairs = Vec::new();
         for spec in &self.release {
             let Some((url, path)) = spec.split_once('=') else {
@@ -1597,7 +1640,7 @@ impl RunWith<BinInfo> for Releases {
             releases,
             identity: declared_identity(&signer, self.no_pin_workflow)?,
         })?;
-        let bundle = sigstore::sign(signer, &created.document)?;
+        let bundle = sigstore::sign_with(signer, &created.document, &instance)?;
         if let Some(parent) = self.out.parent()
             && !parent.as_os_str().is_empty()
         {

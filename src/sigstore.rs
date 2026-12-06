@@ -2,7 +2,9 @@
 //! bundle carrying the statement as an in-toto DSSE envelope. It is signed
 //! either keylessly, with an ephemeral key certified by Fulcio for an OIDC
 //! identity, or with a long-lived Ed25519 key; either way the signature is
-//! logged to Rekor, and the bundle carries the log entry.
+//! logged to Rekor, and the bundle carries the log entry. Signatures go to
+//! the public-good Sigstore instance unless the signer names another
+//! instance's Fulcio and Rekor with a signing config ([`Instance`]).
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
@@ -14,11 +16,11 @@ use sigstore_bundle::{BundleV03, VerificationMaterialV03};
 #[cfg(feature = "sign")]
 use sigstore_oidc::IdentityToken;
 #[cfg(feature = "sign")]
-use sigstore_rekor::{DsseEntry, RekorClient};
+use sigstore_rekor::{DsseEntry, RekorApiVersion, RekorClient};
 #[cfg(feature = "sign")]
-use sigstore_sign::SigningContext;
+use sigstore_sign::{SigningContext, SigningServices};
 #[cfg(feature = "sign")]
-use sigstore_trust_root::SigstoreInstance;
+use sigstore_trust_root::{SIGSTORE_PRODUCTION_SIGNING_CONFIG, SigningConfig};
 use sigstore_trust_root::{SIGSTORE_PRODUCTION_TRUSTED_ROOT, TrustedRoot};
 use sigstore_types::{Artifact, Bundle, DerPublicKey, Sha256Hash, SignatureContent};
 #[cfg(feature = "sign")]
@@ -31,10 +33,6 @@ use crate::minisign::{PublicKey, key_id_hex};
 
 pub const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
 pub const GITLAB_ISSUER: &str = "https://gitlab.com";
-/// The public-good Rekor log that key signatures are submitted to; keyless
-/// signing takes its log from the instance's embedded signing config.
-#[cfg(feature = "sign")]
-const PUBLIC_REKOR_URL: &str = "https://rekor.sigstore.dev";
 pub const IN_TOTO_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 
 /// The environment variable a caller may set to hand over an OIDC token
@@ -53,6 +51,8 @@ pub enum Error {
     Sign(String),
     #[error("transparency log: {0}")]
     Log(String),
+    #[error("signing config: {0}")]
+    SigningConfig(String),
     #[error("bundle is not valid JSON: {0}")]
     BundleJson(String),
     #[error("bundle does not carry a DSSE envelope")]
@@ -243,15 +243,77 @@ pub fn key_hint(key: &PublicKey) -> String {
     BASE64.encode(sha2::Sha256::digest(spki_der(key)))
 }
 
-/// Sign `statement` (the payload bytes) into a sigstore bundle, returned
-/// as JSON.
+/// The Sigstore instance a signature goes to: the Fulcio CA that certifies
+/// a keyless signer, and the Rekor log that records every logged signature.
+///
+/// packslip logs to a Rekor v1 log. Rekor v2 takes no DSSE entries, logs no
+/// pure Ed25519 signature, and gives an entry no integrated time, so a
+/// signing config must list an eligible v1 log even when it also lists a v2
+/// one.
+#[cfg(feature = "sign")]
+#[derive(Debug, Clone)]
+pub struct Instance {
+    services: SigningServices,
+}
+
+#[cfg(feature = "sign")]
+impl Instance {
+    /// The public-good instance, from the signing config built into
+    /// sigstore.
+    pub fn public_good() -> Result<Self, Error> {
+        Self::from_signing_config(SIGSTORE_PRODUCTION_SIGNING_CONFIG)
+    }
+
+    /// The instance a Sigstore `signing_config.json` describes, such as one
+    /// `cosign signing-config create` writes for a private deployment.
+    /// Consumers then verify against that instance's `trusted_root.json`.
+    pub fn from_signing_config(json: &str) -> Result<Self, Error> {
+        let config =
+            SigningConfig::from_json(json).map_err(|e| Error::SigningConfig(e.to_string()))?;
+        if config
+            .rekor_url(Some(RekorApiVersion::V1.major()))
+            .is_none()
+        {
+            return Err(Error::SigningConfig(
+                "it lists no current Rekor v1 log; packslip records signatures in a Rekor v1 log"
+                    .into(),
+            ));
+        }
+        let services = SigningServices::from_signing_config_with_rekor_version(
+            &config,
+            Some(RekorApiVersion::V1),
+        )
+        .map_err(|e| Error::SigningConfig(e.to_string()))?;
+        Ok(Self { services })
+    }
+
+    /// The Fulcio CA that certifies keyless signers.
+    pub fn fulcio_url(&self) -> &str {
+        self.services.fulcio_url()
+    }
+
+    /// The Rekor v1 log signatures are recorded in.
+    pub fn rekor_url(&self) -> &str {
+        // from_signing_config forces a Rekor v1 log, so there is always one.
+        self.services.rekor_url().unwrap_or_default()
+    }
+}
+
+/// Sign `statement` (the payload bytes) into a sigstore bundle with the
+/// public-good instance, returned as JSON.
 #[cfg(feature = "sign")]
 pub fn sign(signer: Signer, statement: &[u8]) -> Result<String, Error> {
+    sign_with(signer, statement, &Instance::public_good()?)
+}
+
+/// Sign `statement` (the payload bytes) into a sigstore bundle with
+/// `instance`'s Fulcio and Rekor, returned as JSON.
+#[cfg(feature = "sign")]
+pub fn sign_with(signer: Signer, statement: &[u8], instance: &Instance) -> Result<String, Error> {
     let rt = runtime()?;
     let bundle = match signer {
         Signer::Oidc(oidc) => {
-            let context = SigningContext::from_embedded(SigstoreInstance::PublicGood)
-                .map_err(|e| Error::Sign(e.to_string()))?;
+            let context = SigningContext::new(instance.services.clone());
             let signer = context.signer(oidc.token);
             rt.block_on(signer.sign_raw_statement(statement))
                 .map_err(|e| Error::Sign(e.to_string()))?
@@ -289,8 +351,8 @@ pub fn sign(signer: Signer, statement: &[u8]) -> Result<String, Error> {
                     },
                 }))
                 .map_err(|e| Error::Sign(e.to_string()))?;
-                let rekor =
-                    RekorClient::new(PUBLIC_REKOR_URL).map_err(|e| Error::Log(e.to_string()))?;
+                let rekor = RekorClient::new(instance.rekor_url())
+                    .map_err(|e| Error::Log(e.to_string()))?;
                 let log_entry = rt
                     .block_on(rekor.create_dsse_entry(entry))
                     .map_err(|e| Error::Log(e.to_string()))?;
@@ -876,5 +938,58 @@ mod tests {
         assert_eq!(&der[12..], key.key.as_bytes());
         assert_eq!(key_hint(&key).len(), 44);
         assert!(spki_pem(&key).starts_with("-----BEGIN PUBLIC KEY-----\n"));
+    }
+
+    #[cfg(feature = "sign")]
+    #[test]
+    fn public_good_instance_logs_to_rekor_v1() {
+        let instance = Instance::public_good().unwrap();
+        assert_eq!(instance.fulcio_url(), "https://fulcio.sigstore.dev");
+        assert_eq!(instance.rekor_url(), "https://rekor.sigstore.dev");
+    }
+
+    #[cfg(feature = "sign")]
+    #[test]
+    fn a_signing_config_picks_its_rekor_v1_log() {
+        let endpoint = |url: &str, major: u32| {
+            serde_json::json!({
+                "url": url,
+                "majorApiVersion": major,
+                "validFor": {"start": "2020-01-01T00:00:00Z"},
+            })
+        };
+        let config = |rekor: serde_json::Value| {
+            serde_json::json!({
+                "mediaType": "application/vnd.dev.sigstore.signingconfig.v0.2+json",
+                "caUrls": [endpoint("https://fulcio.example.com", 1)],
+                "tsaUrls": [endpoint("https://tsa.example.com/api/v1/timestamp", 1)],
+                "rekorTlogUrls": rekor,
+                "rekorTlogConfig": {"selector": "ANY"},
+            })
+            .to_string()
+        };
+
+        // With both versions listed, packslip still logs to v1.
+        let both = config(serde_json::json!([
+            endpoint("https://rekor-v2.example.com", 2),
+            endpoint("https://rekor.example.com", 1),
+        ]));
+        let instance = Instance::from_signing_config(&both).unwrap();
+        assert_eq!(instance.fulcio_url(), "https://fulcio.example.com");
+        assert_eq!(instance.rekor_url(), "https://rekor.example.com");
+
+        let v2_only = config(serde_json::json!([endpoint(
+            "https://rekor-v2.example.com",
+            2
+        )]));
+        assert!(matches!(
+            Instance::from_signing_config(&v2_only),
+            Err(Error::SigningConfig(_))
+        ));
+        // GitHub's instance keeps no transparency log.
+        assert!(matches!(
+            Instance::from_signing_config(sigstore_trust_root::SIGSTORE_GITHUB_SIGNING_CONFIG),
+            Err(Error::SigningConfig(_))
+        ));
     }
 }

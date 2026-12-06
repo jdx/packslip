@@ -12,7 +12,7 @@ Create and sign the release bundle for a release
 
 Hash local artifacts, infer each one's platform and format from its file name, and write the signed bundle into the --out directory. No files are uploaded. A release.toml passed with --manifest describes per-artifact executables, formats, requirements, and resources. Scalar flags, such as --project, --version, --url-base, and --source-repo, override its release-level values. --bin, --resource, --require, and --provenance add to its values. A file given as an argument that release.toml also lists keeps its release.toml entry.
 
-Signing is keyless by default, with the OIDC token in SIGSTORE_ID_TOKEN or else the CI job's own identity, which on GitHub Actions needs the `id-token: write` permission. --key signs with a key from `packslip keygen` instead. Every signature is recorded in the Rekor transparency log unless --no-log is passed with --key.
+Signing is keyless by default, with the OIDC token in SIGSTORE_ID_TOKEN or else the CI job's own identity, which on GitHub Actions needs the `id-token: write` permission. --key signs with a key from `packslip keygen` instead. Every signature is recorded in the Rekor transparency log unless --no-log is passed with --key. Signatures go to the public-good Sigstore instance unless --signing-config names another.
 
 See https://packslip.dev/docs/describing-releases/ for release.toml and more examples.
 
@@ -41,6 +41,9 @@ See https://packslip.dev/docs/describing-releases/ for release.toml and more exa
 - **`--no-log`** — Record no Rekor transparency log entry for a key signature
 
   Needs --key, since keyless signatures are always logged. Consumers must then pass --allow-unlogged.
+- **`--signing-config <SIGNING_CONFIG>`** — Sign with the Sigstore instance this signing_config.json describes instead of the public-good one
+
+  A private Sigstore deployment's config, such as one `cosign signing-config create` writes, names its Fulcio CA and Rekor log, so the signature and the signer's identity are recorded only in that log. It must list a Rekor v1 log. Consumers verify with that instance's trusted_root.json, passed as --trusted-root. Conflicts with --no-log.
 - **`--no-pin-workflow`** — Write identity.pin_workflow: false, so consumers do not hold later releases to this release's workflow file
 
   Use it when more than one workflow of your repository signs releases; consumers then hold later releases to the signing repository instead. The signing certificate must still record that repository as its source. A consumer that last accepted a release without the flag refuses the first one with it until a person approves it. Conflicts with --key, since only a keyless signer has a workflow. See https://packslip.dev/release/v1/#workflow-pinning
