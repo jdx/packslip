@@ -239,7 +239,9 @@ keyless signing and with `--key`, and `packslip releases` takes it too.
 
 The config must list a Rekor v1 log, even if it also lists a v2 one.
 packslip records signatures as Rekor v1 DSSE entries, and Rekor v2 cannot
-log an Ed25519 key signature. A config that lists no log, such as GitHub's
+log an Ed25519 key signature. Each signature goes to one v1 log, whatever
+the config's log selector says. A timestamp authority is optional, and a
+config without a Fulcio CA can still log key signatures. A config that lists no log, such as GitHub's
 instance for private repositories, is refused: keyless signatures must be
 logged.
 

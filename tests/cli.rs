@@ -2431,10 +2431,13 @@ fn signing_config_sends_a_key_signature_to_its_rekor() {
     std::fs::write(d.join("tool.tar.xz"), b"tool").unwrap();
 
     // A stand-in Rekor that records the request and refuses it, so the
-    // test needs no network and shows where the entry was sent.
+    // test needs no network and shows where the entry was sent. It reports
+    // over a channel, so a create that never contacts it fails the test
+    // instead of leaving it waiting.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let rekor = format!("http://{}", listener.local_addr().unwrap());
-    let server = std::thread::spawn(move || {
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut request_line = String::new();
@@ -2456,7 +2459,7 @@ fn signing_config_sends_a_key_signature_to_its_rekor() {
         stream
             .write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
             .unwrap();
-        (request_line, String::from_utf8(body).unwrap())
+        let _ = sent.send((request_line, String::from_utf8(body).unwrap()));
     });
 
     std::fs::write(
@@ -2479,7 +2482,9 @@ fn signing_config_sends_a_key_signature_to_its_rekor() {
             "tool.tar.xz",
         ],
     );
-    let (request_line, body) = server.join().unwrap();
+    let (request_line, body) = received
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("create never contacted the stand-in Rekor: {err}"));
     assert_ne!(code, 0);
     assert!(err.contains("transparency log"), "{err}");
     assert!(

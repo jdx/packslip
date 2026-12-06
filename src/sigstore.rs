@@ -249,11 +249,19 @@ pub fn key_hint(key: &PublicKey) -> String {
 /// packslip logs to a Rekor v1 log. Rekor v2 takes no DSSE entries, logs no
 /// pure Ed25519 signature, and gives an entry no integrated time, so a
 /// signing config must list an eligible v1 log even when it also lists a v2
-/// one.
+/// one. A signature is recorded in one log, whatever the config's log
+/// selector asks: a packslip bundle carries one log entry, and that entry is
+/// what consumers check.
 #[cfg(feature = "sign")]
 #[derive(Debug, Clone)]
 pub struct Instance {
-    services: SigningServices,
+    /// None for an instance that only logs key signatures.
+    fulcio_url: Option<String>,
+    rekor_url: String,
+    /// The timestamp authority a keyless signature is also stamped by, when
+    /// the instance runs one. A Rekor v1 entry's integrated time is enough
+    /// without it.
+    tsa_url: Option<String>,
 }
 
 #[cfg(feature = "sign")]
@@ -270,32 +278,49 @@ impl Instance {
     pub fn from_signing_config(json: &str) -> Result<Self, Error> {
         let config =
             SigningConfig::from_json(json).map_err(|e| Error::SigningConfig(e.to_string()))?;
-        if config
-            .rekor_url(Some(RekorApiVersion::V1.major()))
-            .is_none()
-        {
+        let Some(rekor) = config.rekor_url(Some(RekorApiVersion::V1.major())) else {
             return Err(Error::SigningConfig(
                 "it lists no current Rekor v1 log; packslip records signatures in a Rekor v1 log"
                     .into(),
             ));
-        }
-        let services = SigningServices::from_signing_config_with_rekor_version(
-            &config,
-            Some(RekorApiVersion::V1),
-        )
-        .map_err(|e| Error::SigningConfig(e.to_string()))?;
-        Ok(Self { services })
+        };
+        Ok(Self {
+            fulcio_url: config.fulcio_url().map(|e| e.url.clone()),
+            rekor_url: rekor.url.clone(),
+            tsa_url: config.tsa_url().map(|e| e.url.clone()),
+        })
     }
 
-    /// The Fulcio CA that certifies keyless signers.
-    pub fn fulcio_url(&self) -> &str {
-        self.services.fulcio_url()
+    /// The Fulcio CA that certifies keyless signers, if the instance runs
+    /// one.
+    pub fn fulcio_url(&self) -> Option<&str> {
+        self.fulcio_url.as_deref()
     }
 
     /// The Rekor v1 log signatures are recorded in.
     pub fn rekor_url(&self) -> &str {
-        // from_signing_config forces a Rekor v1 log, so there is always one.
-        self.services.rekor_url().unwrap_or_default()
+        &self.rekor_url
+    }
+
+    /// The timestamp authority keyless signatures are also stamped by, if
+    /// the instance runs one.
+    pub fn tsa_url(&self) -> Option<&str> {
+        self.tsa_url.as_deref()
+    }
+
+    /// The services a keyless signature goes to.
+    fn keyless_services(&self) -> Result<SigningServices, Error> {
+        let fulcio = self.fulcio_url.as_deref().ok_or_else(|| {
+            Error::SigningConfig(
+                "it lists no current Fulcio CA, which keyless signing needs; sign with --key"
+                    .into(),
+            )
+        })?;
+        let mut services = SigningServices::new(fulcio, &self.rekor_url);
+        if let Some(tsa) = &self.tsa_url {
+            services = services.with_tsa_url(tsa);
+        }
+        Ok(services)
     }
 }
 
@@ -313,7 +338,7 @@ pub fn sign_with(signer: Signer, statement: &[u8], instance: &Instance) -> Resul
     let rt = runtime()?;
     let bundle = match signer {
         Signer::Oidc(oidc) => {
-            let context = SigningContext::new(instance.services.clone());
+            let context = SigningContext::new(instance.keyless_services()?);
             let signer = context.signer(oidc.token);
             rt.block_on(signer.sign_raw_statement(statement))
                 .map_err(|e| Error::Sign(e.to_string()))?
@@ -944,8 +969,15 @@ mod tests {
     #[test]
     fn public_good_instance_logs_to_rekor_v1() {
         let instance = Instance::public_good().unwrap();
-        assert_eq!(instance.fulcio_url(), "https://fulcio.sigstore.dev");
+        assert_eq!(instance.fulcio_url(), Some("https://fulcio.sigstore.dev"));
         assert_eq!(instance.rekor_url(), "https://rekor.sigstore.dev");
+        assert_eq!(
+            instance.tsa_url(),
+            Some("https://timestamp.sigstore.dev/api/v1/timestamp")
+        );
+        let services = instance.keyless_services().unwrap();
+        assert_eq!(services.rekor_url(), Some("https://rekor.sigstore.dev"));
+        assert_eq!(services.rekor_api_version(), Some(RekorApiVersion::V1));
     }
 
     #[cfg(feature = "sign")]
@@ -975,8 +1007,38 @@ mod tests {
             endpoint("https://rekor.example.com", 1),
         ]));
         let instance = Instance::from_signing_config(&both).unwrap();
-        assert_eq!(instance.fulcio_url(), "https://fulcio.example.com");
+        assert_eq!(instance.fulcio_url(), Some("https://fulcio.example.com"));
         assert_eq!(instance.rekor_url(), "https://rekor.example.com");
+
+        // A selector that asks for every log, or for several, still yields
+        // the one v1 log a packslip bundle records.
+        for selector in [
+            serde_json::json!({"selector": "ALL"}),
+            serde_json::json!({"selector": "EXACT", "count": 2}),
+        ] {
+            let mut config: serde_json::Value = serde_json::from_str(&both).unwrap();
+            config["rekorTlogConfig"] = selector;
+            let instance = Instance::from_signing_config(&config.to_string()).unwrap();
+            assert_eq!(instance.rekor_url(), "https://rekor.example.com");
+        }
+
+        // A Rekor v1 entry carries its own integrated time, so a TSA is
+        // optional; an instance with no Fulcio can still log key signatures.
+        let mut bare: serde_json::Value = serde_json::from_str(&both).unwrap();
+        bare.as_object_mut().unwrap().remove("tsaUrls");
+        let instance = Instance::from_signing_config(&bare.to_string()).unwrap();
+        assert_eq!(instance.tsa_url(), None);
+        let services = instance.keyless_services().unwrap();
+        assert_eq!(services.tsa_url(), None);
+        services.validate().unwrap();
+        bare.as_object_mut().unwrap().remove("caUrls");
+        let instance = Instance::from_signing_config(&bare.to_string()).unwrap();
+        assert_eq!(instance.fulcio_url(), None);
+        assert_eq!(instance.rekor_url(), "https://rekor.example.com");
+        assert!(matches!(
+            instance.keyless_services(),
+            Err(Error::SigningConfig(_))
+        ));
 
         let v2_only = config(serde_json::json!([endpoint(
             "https://rekor-v2.example.com",
