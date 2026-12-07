@@ -1377,10 +1377,12 @@ dependencies = [
  "serde_yaml_bw",
  "sha2",
  "sigstore-bundle",
+ "sigstore-crypto",
+ "sigstore-fulcio",
  "sigstore-oidc",
  "sigstore-rekor",
- "sigstore-sign",
  "sigstore-trust-root",
+ "sigstore-tsa",
  "sigstore-tuf",
  "sigstore-types",
  "sigstore-verify",
@@ -2161,25 +2163,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sigstore-types",
- "thiserror",
-]
-
-[[package]]
-name = "sigstore-sign"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5de9aa22866bd5dadbd63975cd1dfb63efacfdb92feb7dbb545e6645451f395"
-dependencies = [
- "futures-io",
- "serde_json",
- "sigstore-bundle",
- "sigstore-crypto",
- "sigstore-fulcio",
- "sigstore-oidc",
- "sigstore-rekor",
- "sigstore-trust-root",
- "sigstore-tsa",
  "sigstore-types",
  "thiserror",
 ]

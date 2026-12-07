@@ -69,7 +69,7 @@ archive = ["dep:bzip2", "dep:flate2", "dep:lzma-rs", "dep:ruzstd", "dep:tar", "d
 linkage = ["archive", "dep:goblin"]
 # Sign statements, keylessly through Fulcio or with a minisign key.
 # Verification never needs this.
-sign = ["dep:getrandom", "dep:sigstore-oidc", "dep:sigstore-sign"]
+sign = ["dep:getrandom", "dep:sigstore-crypto", "dep:sigstore-fulcio", "dep:sigstore-oidc", "dep:sigstore-tsa"]
 # JSON Schema for the statement types.
 schema = ["dep:schemars"]
 
@@ -96,9 +96,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 sigstore-bundle = { version = "0.18", default-features = false }
+sigstore-crypto = { version = "0.18", default-features = false, features = ["aws-lc-rs"], optional = true }
+sigstore-fulcio = { version = "0.18", default-features = false, features = ["rustls"], optional = true }
 sigstore-oidc = { version = "0.18", default-features = false, features = ["rustls"], optional = true }
 sigstore-rekor = { version = "0.18", default-features = false, features = ["rustls"] }
-sigstore-sign = { version = "0.18", default-features = false, features = ["rustls"], optional = true }
+sigstore-tsa = { version = "0.18", default-features = false, features = ["rustls"], optional = true }
 sigstore-trust-root = { version = "0.18", default-features = false, features = ["rustls", "aws-lc-rs"] }
 sigstore-types = "0.18"
 ruzstd = { version = "0.9", optional = true }

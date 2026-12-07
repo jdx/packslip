@@ -1,6 +1,7 @@
 //! The packslip binary end to end with a key: keygen, create, verify,
-//! show, releases, schema. Keyless signing needs a CI identity and Rekor,
-//! so the CI workflow covers it.
+//! show, releases, schema. A real keyless signature needs a CI identity and
+//! Rekor, so the CI workflow covers it; stand-in services here check what
+//! `create` sends them.
 
 use std::process::Command;
 
@@ -2420,48 +2421,66 @@ fn signing_config(rekor: Option<(&str, u32)>) -> String {
     config.to_string()
 }
 
-#[test]
-fn signing_config_sends_a_key_signature_to_its_rekor() {
+/// A stand-in Sigstore service on a local port, so a test needs no
+/// network. It answers each request with `respond(request_line)` and
+/// reports the request line and body over a channel, so a create that never
+/// contacts it fails the test instead of leaving it waiting.
+fn stand_in(
+    respond: impl Fn(&str) -> (u16, String) + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<(String, String)>) {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let (status, response) = respond(&request_line);
+            write!(
+                stream,
+                "HTTP/1.1 {status} Stand-in\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
+                response.len()
+            )
+            .unwrap();
+            if sent
+                .send((request_line, String::from_utf8(body).unwrap()))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    (url, received)
+}
+
+#[test]
+fn signing_config_sends_a_key_signature_to_its_rekor() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let (code, _, err) = packslip(d, &["keygen", "-o", "release.key"]);
     assert_eq!(code, 0, "{err}");
     std::fs::write(d.join("tool.tar.xz"), b"tool").unwrap();
 
-    // A stand-in Rekor that records the request and refuses it, so the
-    // test needs no network and shows where the entry was sent. It reports
-    // over a channel, so a create that never contacts it fails the test
-    // instead of leaving it waiting.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let rekor = format!("http://{}", listener.local_addr().unwrap());
-    let (sent, received) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut request_line = String::new();
-        reader.read_line(&mut request_line).unwrap();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" || line.is_empty() {
-                break;
-            }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse().unwrap();
-            }
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        let mut stream = stream;
-        stream
-            .write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-            .unwrap();
-        let _ = sent.send((request_line, String::from_utf8(body).unwrap()));
-    });
-
+    // A stand-in Rekor that records the request and refuses it, to show
+    // where the entry was sent.
+    let (rekor, received) = stand_in(|_| (500, String::new()));
     std::fs::write(
         d.join("signing_config.json"),
         signing_config(Some((&rekor, 1))),
@@ -2493,6 +2512,122 @@ fn signing_config_sends_a_key_signature_to_its_rekor() {
     );
     let entry: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(entry["kind"], "dsse", "{body}");
+}
+
+/// Fulcio decides what identity a certificate names from its configuration
+/// for the token's issuer, and a private instance can map an issuer
+/// differently from what the token's claims suggest. Keyless `create`
+/// declares the certificate's identity, so the bundle verifies.
+#[test]
+fn keyless_create_declares_the_identity_fulcio_certified() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("tool.tar.xz"), b"tool").unwrap();
+
+    // The stand-in Fulcio answers with the certificate from hk's release,
+    // whatever key it is asked to certify: its subject is the release
+    // workflow and its issuer GitHub's. The token it is given comes from
+    // another issuer, whose `sub` packslip would otherwise have declared.
+    let hk: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(HK_BUNDLE).unwrap()).unwrap();
+    let der = hk["verificationMaterial"]["certificate"]["rawBytes"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in der.as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(line).unwrap());
+        pem.push('\n');
+    }
+    pem.push_str("-----END CERTIFICATE-----\n");
+    let issued = serde_json::json!({
+        "signedCertificateEmbeddedSct": {"chain": {"certificates": [pem]}},
+    })
+    .to_string();
+    let (sigstore, received) = stand_in(move |request_line| {
+        if request_line.starts_with("POST /api/v2/signingCert ") {
+            (200, issued.clone())
+        } else {
+            (500, String::new())
+        }
+    });
+    let mut config: serde_json::Value =
+        serde_json::from_str(&signing_config(Some((&sigstore, 1)))).unwrap();
+    config["caUrls"][0]["url"] = sigstore.clone().into();
+    std::fs::write(d.join("signing_config.json"), config.to_string()).unwrap();
+
+    let part = |value: serde_json::Value| {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+    };
+    let token = format!(
+        "{}.{}.c2lnbmF0dXJl",
+        part(serde_json::json!({"alg": "RS256", "typ": "JWT"})),
+        part(serde_json::json!({
+            "iss": "https://token.example.com",
+            "sub": "repo:jdx/hk:ref:refs/tags/v2.3.0",
+            "aud": "sigstore",
+            "exp": 4_102_444_800_u64,
+        })),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_packslip"))
+        .current_dir(d)
+        .env("SIGSTORE_ID_TOKEN", token)
+        .args([
+            "create",
+            "--project",
+            "github.com/jdx/hk",
+            "--version",
+            "2.3.0",
+            "--signing-config",
+            "signing_config.json",
+            "tool.tar.xz",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    let next = || {
+        received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("create made too few requests: {err}"))
+    };
+    let (certificate_request, _) = next();
+    assert!(
+        certificate_request.starts_with("POST /api/v2/signingCert "),
+        "{certificate_request}"
+    );
+    let (log_request, body) = next();
+    assert!(
+        log_request.starts_with("POST /api/v1/log/entries "),
+        "{log_request}"
+    );
+    assert!(!output.status.success());
+    assert!(err.contains("transparency log"), "{err}");
+
+    let entry: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let envelope: serde_json::Value = serde_json::from_str(
+        entry["spec"]["proposedContent"]["envelope"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let statement: serde_json::Value = {
+        use base64::Engine as _;
+        let payload = base64::engine::general_purpose::STANDARD
+            .decode(envelope["payload"].as_str().unwrap())
+            .unwrap();
+        serde_json::from_slice(&payload).unwrap()
+    };
+    let identity = &statement["predicate"]["identity"];
+    assert_eq!(
+        identity["key_id"],
+        "https://github.com/jdx/hk/.github/workflows/release.yml@refs/tags/v2.3.0",
+        "{statement}"
+    );
+    assert_eq!(
+        identity["issuer"], "https://token.actions.githubusercontent.com",
+        "{statement}"
+    );
 }
 
 #[test]

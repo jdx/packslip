@@ -861,11 +861,13 @@ struct Create {
     no_pin_workflow: bool,
 }
 
-/// The `identity` block the signer declares, with `pin_workflow: false`
+/// The `identity` block a signer declares, with `pin_workflow: false`
 /// when the publisher asked for it. Only a keyless signer has a workflow.
 #[cfg(all(feature = "create", feature = "manifest"))]
-fn declared_identity(signer: &Signer, no_pin_workflow: bool) -> Result<packslip::model::Identity> {
-    let mut identity = signer.identity();
+fn declared_identity(
+    mut identity: packslip::model::Identity,
+    no_pin_workflow: bool,
+) -> Result<packslip::model::Identity> {
     if no_pin_workflow {
         if identity.scheme != packslip::model::Scheme::SigstoreOidc {
             bail!("--no-pin-workflow applies to keyless signing; a key has no workflow");
@@ -1358,11 +1360,16 @@ impl RunWith<BinInfo> for Create {
             ..Request::new(
                 &project,
                 &version,
-                declared_identity(&signer, self.no_pin_workflow)?,
+                declared_identity(signer.identity(), self.no_pin_workflow)?,
             )
         })?;
+        // Fulcio decides a keyless signer's identity, so the statement
+        // declares the one it certified, not the token claims' guess.
+        let signer = signer.certify(&instance)?;
+        let created =
+            created.with_identity(declared_identity(signer.identity(), self.no_pin_workflow)?)?;
         let identity = created.statement.predicate.identity.clone();
-        let bundle = sigstore::sign_with(signer, &created.document, &instance)?;
+        let bundle = signer.sign(&created.document)?;
         std::fs::create_dir_all(&self.out)
             .wrap_err_with(|| format!("creating {}", self.out.display()))?;
         let path = self.out.join(bundle_name(&project));
@@ -1638,9 +1645,12 @@ impl RunWith<BinInfo> for Releases {
             sequence: self.sequence,
             latest: self.latest.as_deref(),
             releases,
-            identity: declared_identity(&signer, self.no_pin_workflow)?,
+            identity: declared_identity(signer.identity(), self.no_pin_workflow)?,
         })?;
-        let bundle = sigstore::sign_with(signer, &created.document, &instance)?;
+        let signer = signer.certify(&instance)?;
+        let created =
+            created.with_identity(declared_identity(signer.identity(), self.no_pin_workflow)?)?;
+        let bundle = signer.sign(&created.document)?;
         if let Some(parent) = self.out.parent()
             && !parent.as_os_str().is_empty()
         {
