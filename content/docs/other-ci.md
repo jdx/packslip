@@ -245,6 +245,12 @@ config without a Fulcio CA can still log key signatures. A config that lists no 
 instance for private repositories, is refused: keyless signatures must be
 logged.
 
+packslip sends the CI job's identity token to Fulcio only over HTTPS, or
+over plain HTTP to a loopback address such as a port-forward, and follows
+no redirect to anywhere else. The statement declares the identity your
+Fulcio puts in the certificate, whatever its issuer configuration maps the
+token to.
+
 Consumers verify against your instance's `trusted_root.json`, not
 Sigstore's. Give it to `packslip verify` and `packslip install` with
 `--trusted-root`. A consumer that has only Sigstore's public trust root

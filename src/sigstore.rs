@@ -57,8 +57,6 @@ pub enum Error {
     Sign(String),
     #[error("transparency log: {0}")]
     Log(String),
-    #[error("signing config: {0}")]
-    SigningConfig(String),
     #[error("bundle is not valid JSON: {0}")]
     BundleJson(String),
     #[error("bundle does not carry a DSSE envelope")]
@@ -287,12 +285,10 @@ impl Instance {
     /// `cosign signing-config create` writes for a private deployment.
     /// Consumers then verify against that instance's `trusted_root.json`.
     pub fn from_signing_config(json: &str) -> Result<Self, Error> {
-        let config =
-            SigningConfig::from_json(json).map_err(|e| Error::SigningConfig(e.to_string()))?;
+        let config = SigningConfig::from_json(json).map_err(signing_config_error)?;
         let Some(rekor) = config.rekor_url(Some(RekorApiVersion::V1.major())) else {
-            return Err(Error::SigningConfig(
-                "it lists no current Rekor v1 log; packslip records signatures in a Rekor v1 log"
-                    .into(),
+            return Err(signing_config_error(
+                "it lists no current Rekor v1 log; packslip records signatures in a Rekor v1 log",
             ));
         };
         Ok(Self {
@@ -321,12 +317,63 @@ impl Instance {
 
     fn required_fulcio_url(&self) -> Result<&str, Error> {
         self.fulcio_url.as_deref().ok_or_else(|| {
-            Error::SigningConfig(
-                "it lists no current Fulcio CA, which keyless signing needs; sign with --key"
-                    .into(),
+            signing_config_error(
+                "it lists no current Fulcio CA, which keyless signing needs; sign with --key",
             )
         })
     }
+}
+
+/// A signing config that cannot be used, reported as a signing error:
+/// [`Error`] is exhaustive, so a variant of its own would break the API.
+#[cfg(feature = "sign")]
+fn signing_config_error(why: impl std::fmt::Display) -> Error {
+    Error::Sign(format!("signing config: {why}"))
+}
+
+/// A Fulcio client that sends the identity token only over HTTPS, or plain
+/// HTTP to a loopback address (a port-forward, a test), and follows a
+/// redirect only to such a URL.
+#[cfg(feature = "sign")]
+fn fulcio_client(url: &str) -> Result<FulcioClient, Error> {
+    use sigstore_fulcio::reqwest;
+
+    fn sends_token_safely(url: &reqwest::Url) -> bool {
+        let host = url.host_str().unwrap_or_default();
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        url.scheme() == "https"
+            || url.scheme() == "http"
+                && (host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback()))
+    }
+
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|e| signing_config_error(format!("Fulcio URL {url:?}: {e}")))?;
+    if !sends_token_safely(&parsed) {
+        return Err(signing_config_error(format!(
+            "Fulcio URL {url:?} is not https, so the identity token would cross the network in cleartext; plain http is accepted only for a loopback address"
+        )));
+    }
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent(concat!("packslip/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else if sends_token_safely(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("Fulcio redirected to a URL that is not https")
+            }
+        }))
+        .build()
+        .map_err(|e| Error::Sign(format!("Fulcio: {e}")))?;
+    FulcioClient::builder(url)
+        .with_http_client(http)
+        .build()
+        .map_err(|e| Error::Sign(format!("Fulcio: {e}")))
 }
 
 /// A signer ready to sign through one instance. A keyless signer holds an
@@ -345,6 +392,8 @@ enum CertifiedSigner {
         certificate: DerCertificate,
         identity: String,
         issuer: String,
+        not_before: jiff::Timestamp,
+        not_after: jiff::Timestamp,
     },
     Key {
         key: SecretKey,
@@ -365,8 +414,7 @@ impl Signer {
     pub fn certify(self, instance: &Instance) -> Result<Certified, Error> {
         let signer = match self {
             Signer::Oidc(oidc) => {
-                let fulcio = FulcioClient::new(instance.required_fulcio_url()?)
-                    .map_err(|e| Error::Sign(e.to_string()))?;
+                let fulcio = fulcio_client(instance.required_fulcio_url()?)?;
                 let key_pair =
                     KeyPair::generate_ecdsa_p256().map_err(|e| Error::Sign(e.to_string()))?;
                 let issued = runtime()?
@@ -378,10 +426,11 @@ impl Signer {
                 let identity = info
                     .identity
                     .map(|san| san.as_str().to_owned())
+                    .filter(|san| !san.is_empty())
                     .ok_or_else(|| {
                         Error::Sign("the Fulcio certificate names no subject identity".into())
                     })?;
-                let issuer = info.issuer.ok_or_else(|| {
+                let issuer = info.issuer.filter(|i| !i.is_empty()).ok_or_else(|| {
                     Error::Sign("the Fulcio certificate names no OIDC issuer".into())
                 })?;
                 CertifiedSigner::Keyless {
@@ -389,6 +438,8 @@ impl Signer {
                     certificate,
                     identity,
                     issuer,
+                    not_before: info.not_before,
+                    not_after: info.not_after,
                 }
             }
             Signer::Key { key, log } => CertifiedSigner::Key { key, log },
@@ -424,19 +475,28 @@ impl Certified {
     }
 
     /// Sign `statement` (the payload bytes) into a sigstore bundle,
-    /// returned as JSON. A keyless signature is refused before it is logged
-    /// when the statement declares another signer than the certificate
-    /// names, since no consumer would accept the bundle.
+    /// returned as JSON. For a keyless signer, a packslip release or release
+    /// list whose `identity` names another signer than the certificate, or
+    /// that consumers could not read, is refused before anything is logged,
+    /// since no consumer would accept the bundle. Another in-toto statement
+    /// is signed as it is. A key signs whatever it is given, so a test can
+    /// make the mismatched bundle a verifier must refuse.
     pub fn sign(self, statement: &[u8]) -> Result<String, Error> {
+        if matches!(self.signer, CertifiedSigner::Keyless { .. }) {
+            check_declared_signer(statement, &self.identity())?;
+        }
         let rt = runtime()?;
         let bundle = match self.signer {
             CertifiedSigner::Keyless {
                 key_pair,
                 certificate,
-                identity,
-                issuer,
+                not_before,
+                not_after,
+                ..
             } => {
-                check_declared_signer(statement, &identity, &issuer)?;
+                // What sigstore-sign checked of any statement it signed.
+                serde_json::from_slice::<sigstore_types::Statement>(statement)
+                    .map_err(|e| Error::Payload(e.to_string()))?;
                 let pae = sigstore_types::pae(IN_TOTO_PAYLOAD_TYPE, statement);
                 let signature = key_pair
                     .sign(&pae)
@@ -455,6 +515,16 @@ impl Certified {
                     .map_err(|e| Error::Log(e.to_string()))?
                     .to_bundle_entry(sigstore_types::KindVersion::DsseV001)
                     .map_err(|e| Error::Log(e.to_string()))?;
+                // Verification needs the entry integrated while the
+                // certificate was valid, by the log's clock rather than
+                // this machine's, which can be off from it.
+                if let Some(integrated) = log_entry.integrated_time
+                    && !(not_before..=not_after).contains(&integrated)
+                {
+                    return Err(Error::Log(format!(
+                        "the log integrated the entry at {integrated}, outside the certificate's validity from {not_before} to {not_after}"
+                    )));
+                }
                 let mut bundle = BundleV03::with_certificate_and_dsse(certificate, envelope)
                     .with_tlog_entry(log_entry);
                 if let Some(tsa) = self.instance.tsa_url() {
@@ -518,24 +588,41 @@ impl Certified {
     }
 }
 
-/// Refuse a statement whose `identity` block names another signer than the
-/// certificate, the check `packslip verify` makes.
+/// Refuse a packslip release or release list that declares another signer
+/// than `signer`, read by the rules consumers read it with: a keyless
+/// signer's certificate identity and issuer, or a key's id. An in-toto
+/// statement with another predicate declares no packslip signer.
 #[cfg(feature = "sign")]
-fn check_declared_signer(statement: &[u8], identity: &str, issuer: &str) -> Result<(), Error> {
+fn check_declared_signer(statement: &[u8], signer: &crate::model::Identity) -> Result<(), Error> {
+    use crate::model::{PREDICATE_TYPE, RELEASES_PREDICATE_TYPE, Scheme};
     let parsed: serde_json::Value =
         serde_json::from_slice(statement).map_err(|e| Error::Payload(e.to_string()))?;
-    let declared = &parsed["predicate"]["identity"];
-    let key_id = declared["key_id"].as_str().unwrap_or_default();
-    if key_id != identity {
+    let declared = match parsed["predicateType"].as_str() {
+        Some(PREDICATE_TYPE) => serde_json::from_slice::<crate::model::Statement>(statement)
+            .map(|statement| statement.predicate.identity),
+        Some(RELEASES_PREDICATE_TYPE) => {
+            serde_json::from_slice::<crate::model::ReleaseListStatement>(statement)
+                .map(|list| list.predicate.identity)
+        }
+        _ => return Ok(()),
+    }
+    .map_err(|e| Error::Payload(e.to_string()))?;
+    let same_signer = declared.scheme == signer.scheme
+        && match signer.scheme {
+            Scheme::SigstoreOidc => declared.key_id == signer.key_id,
+            Scheme::SigstoreKey => declared.key_id.eq_ignore_ascii_case(&signer.key_id),
+        };
+    if !same_signer {
         return Err(Error::Sign(format!(
-            "the statement declares signer {key_id:?}, but Fulcio certified {identity:?}; declare the identity of the certified signer (Certified::identity)"
+            "the statement declares signer {:?} ({:?}), but it is being signed by {:?} ({:?}); declare the signer's identity (Certified::identity)",
+            declared.key_id, declared.scheme, signer.key_id, signer.scheme
         )));
     }
-    if let Some(declared) = declared["issuer"].as_str()
-        && declared != issuer
-    {
+    if declared.issuer != signer.issuer {
         return Err(Error::Sign(format!(
-            "the statement declares issuer {declared:?}, but the certificate names {issuer:?}"
+            "the statement declares issuer {:?}, but the certificate names {:?}",
+            declared.issuer.unwrap_or_default(),
+            signer.issuer.clone().unwrap_or_default()
         )));
     }
     Ok(())
@@ -1197,7 +1284,7 @@ mod tests {
         assert_eq!(instance.rekor_url(), "https://rekor.example.com");
         assert!(matches!(
             instance.required_fulcio_url(),
-            Err(Error::SigningConfig(_))
+            Err(Error::Sign(_))
         ));
 
         let v2_only = config(serde_json::json!([endpoint(
@@ -1206,45 +1293,87 @@ mod tests {
         )]));
         assert!(matches!(
             Instance::from_signing_config(&v2_only),
-            Err(Error::SigningConfig(_))
+            Err(Error::Sign(_))
         ));
         // GitHub's instance keeps no transparency log.
         assert!(matches!(
             Instance::from_signing_config(sigstore_trust_root::SIGSTORE_GITHUB_SIGNING_CONFIG),
-            Err(Error::SigningConfig(_))
+            Err(Error::Sign(_))
         ));
     }
 
     #[cfg(feature = "sign")]
     #[test]
-    fn a_keyless_signature_must_declare_the_certified_signer() {
+    fn signing_checks_the_declared_signer_of_packslip_statements() {
+        use crate::model::{Identity, Scheme};
         const SIGNER: &str =
-            "https://github.com/acme/tool/.github/workflows/release.yml@refs/tags/v1";
-        let statement = |identity: serde_json::Value| {
-            serde_json::json!({"predicate": {"identity": identity}})
-                .to_string()
-                .into_bytes()
+            "https://github.com/jdx/hk/.github/workflows/release.yml@refs/tags/v2.3.0";
+        let bundle =
+            Bundle::from_json(include_str!("../tests/fixtures/hk-v2.3.0.sigstore.json")).unwrap();
+        let SignatureContent::DsseEnvelope(envelope) = &bundle.content else {
+            panic!("not DSSE");
         };
-        let declared = statement(serde_json::json!({
-            "scheme": "sigstore-oidc",
-            "key_id": SIGNER,
-            "issuer": GITHUB_ISSUER,
-        }));
-        assert!(check_declared_signer(&declared, SIGNER, GITHUB_ISSUER).is_ok());
+        let release: serde_json::Value =
+            serde_json::from_slice(envelope.payload.as_bytes()).unwrap();
+        let with = |identity: serde_json::Value| {
+            let mut statement = release.clone();
+            statement["predicate"]["identity"] = identity;
+            statement.to_string().into_bytes()
+        };
+        let keyless = |key_id: &str, issuer: Option<&str>| Identity {
+            scheme: Scheme::SigstoreOidc,
+            key_id: key_id.into(),
+            issuer: issuer.map(str::to_string),
+            pin_workflow: None,
+        };
+        let certified = keyless(SIGNER, Some(GITHUB_ISSUER));
+        let declared = serde_json::json!({
+            "scheme": "sigstore-oidc", "key_id": SIGNER, "issuer": GITHUB_ISSUER,
+        });
+        check_declared_signer(&with(declared.clone()), &certified).unwrap();
+
+        let refused = |identity: serde_json::Value, signer: &Identity| {
+            check_declared_signer(&with(identity), signer)
+                .unwrap_err()
+                .to_string()
+        };
         // The token's subject, which a private Fulcio need not certify.
-        let guessed = statement(serde_json::json!({
-            "scheme": "sigstore-oidc",
-            "key_id": "repo:acme/tool:ref:refs/tags/v1",
-            "issuer": GITHUB_ISSUER,
-        }));
-        let err = check_declared_signer(&guessed, SIGNER, GITHUB_ISSUER).unwrap_err();
-        assert!(err.to_string().contains("but Fulcio certified"), "{err}");
-        let other_issuer = statement(serde_json::json!({
-            "scheme": "sigstore-oidc",
-            "key_id": SIGNER,
-            "issuer": "https://token.example.com",
-        }));
-        let err = check_declared_signer(&other_issuer, SIGNER, GITHUB_ISSUER).unwrap_err();
-        assert!(err.to_string().contains("declares issuer"), "{err}");
+        let mut guessed = declared.clone();
+        guessed["key_id"] = "repo:jdx/hk:ref:refs/tags/v2.3.0".into();
+        assert!(refused(guessed, &certified).contains("declares signer"));
+        let mut other_issuer = declared.clone();
+        other_issuer["issuer"] = "https://token.example.com".into();
+        assert!(refused(other_issuer, &certified).contains("declares issuer"));
+        // Consumers could not read a keyless identity without its issuer.
+        let mut no_issuer = declared.clone();
+        no_issuer.as_object_mut().unwrap().remove("issuer");
+        assert!(refused(no_issuer, &certified).contains("needs an issuer"));
+        // Nor accept the certificate's identity declared as a key.
+        let mut as_key = declared.clone();
+        as_key["scheme"] = "sigstore-key".into();
+        as_key.as_object_mut().unwrap().remove("issuer");
+        assert!(refused(as_key, &certified).contains("declares signer"));
+
+        // A key signer is held to its key id, in either case.
+        let key = Identity {
+            scheme: Scheme::SigstoreKey,
+            key_id: "5A0A0B8B9C6D7E1F".into(),
+            issuer: None,
+            pin_workflow: None,
+        };
+        let keyed = serde_json::json!({"scheme": "sigstore-key", "key_id": "5a0a0b8b9c6d7e1f"});
+        check_declared_signer(&with(keyed.clone()), &key).unwrap();
+        let mut other_key = keyed;
+        other_key["key_id"] = "0000000000000000".into();
+        assert!(refused(other_key, &key).contains("declares signer"));
+
+        // Another predicate declares no packslip signer.
+        let slsa = serde_json::json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "subject": [{"name": "a", "digest": {"sha256": "00"}}],
+            "predicateType": "https://slsa.dev/provenance/v1",
+            "predicate": {"buildDefinition": {}},
+        });
+        check_declared_signer(slsa.to_string().as_bytes(), &certified).unwrap();
     }
 }

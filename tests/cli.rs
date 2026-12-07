@@ -2422,7 +2422,8 @@ fn signing_config(rekor: Option<(&str, u32)>) -> String {
 }
 
 /// A stand-in Sigstore service on a local port, so a test needs no
-/// network. It answers each request with `respond(request_line)` and
+/// network. It answers each request with `respond(request_line)`, a status
+/// and a body (for a 3xx status, the `Location` to redirect to), and
 /// reports the request line and body over a channel, so a create that never
 /// contacts it fails the test instead of leaving it waiting.
 fn stand_in(
@@ -2452,10 +2453,15 @@ fn stand_in(
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
-            let (status, response) = respond(&request_line);
+            let (status, mut response) = respond(&request_line);
+            let mut headers = String::from("content-type: application/json\r\n");
+            if (300..400).contains(&status) {
+                headers = format!("location: {response}\r\n");
+                response.clear();
+            }
             write!(
                 stream,
-                "HTTP/1.1 {status} Stand-in\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
+                "HTTP/1.1 {status} Stand-in\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{response}",
                 response.len()
             )
             .unwrap();
@@ -2514,6 +2520,82 @@ fn signing_config_sends_a_key_signature_to_its_rekor() {
     assert_eq!(entry["kind"], "dsse", "{body}");
 }
 
+/// `packslip create` for hk 2.3.0 in `dir`, signing keylessly through
+/// `dir/signing_config.json` with an identity token from a private issuer.
+fn keyless_create(dir: &std::path::Path) -> std::process::Output {
+    let part = |value: serde_json::Value| {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+    };
+    let token = format!(
+        "{}.{}.c2lnbmF0dXJl",
+        part(serde_json::json!({"alg": "RS256", "typ": "JWT"})),
+        part(serde_json::json!({
+            "iss": "https://token.example.com",
+            "sub": "repo:jdx/hk:ref:refs/tags/v2.3.0",
+            "aud": "sigstore",
+            "exp": 4_102_444_800_u64,
+        })),
+    );
+    Command::new(env!("CARGO_BIN_EXE_packslip"))
+        .current_dir(dir)
+        .env("SIGSTORE_ID_TOKEN", token)
+        .args([
+            "create",
+            "--project",
+            "github.com/jdx/hk",
+            "--version",
+            "2.3.0",
+            "--signing-config",
+            "signing_config.json",
+            "tool.tar.xz",
+        ])
+        .output()
+        .unwrap()
+}
+
+/// The identity token goes to Fulcio only over HTTPS, or plain HTTP to a
+/// loopback address, and not through a redirect to anything else.
+#[test]
+fn keyless_create_sends_the_token_only_over_https() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("tool.tar.xz"), b"tool").unwrap();
+    let with_fulcio = |url: &str| {
+        let mut config: serde_json::Value =
+            serde_json::from_str(&signing_config(Some(("https://rekor.example.com", 1)))).unwrap();
+        config["caUrls"][0]["url"] = url.into();
+        std::fs::write(d.join("signing_config.json"), config.to_string()).unwrap();
+    };
+
+    with_fulcio("http://fulcio.example.com");
+    let output = keyless_create(d);
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(err.contains("is not https"), "{err}");
+
+    let (fulcio, received) =
+        stand_in(|_| (307, "http://fulcio.example.com/api/v2/signingCert".into()));
+    with_fulcio(&fulcio);
+    let output = keyless_create(d);
+    let err = String::from_utf8_lossy(&output.stderr);
+    let (request_line, _) = received
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("create never contacted the loopback Fulcio: {err}"));
+    assert!(
+        request_line.starts_with("POST /api/v2/signingCert "),
+        "{request_line}"
+    );
+    // reqwest reports the refused redirect against the loopback URL, so
+    // the token never went to the plain-http one.
+    assert!(!output.status.success());
+    assert!(
+        err.contains(&format!("error following redirect for url ({fulcio}/")),
+        "{err}"
+    );
+    assert!(!d.join("packslip.sigstore.json").exists());
+}
+
 /// Fulcio decides what identity a certificate names from its configuration
 /// for the token's issuer, and a private instance can map an issuer
 /// differently from what the token's claims suggest. Keyless `create`
@@ -2544,11 +2626,26 @@ fn keyless_create_declares_the_identity_fulcio_certified() {
         "signedCertificateEmbeddedSct": {"chain": {"certificates": [pem]}},
     })
     .to_string();
+    // The stand-in Rekor accepts the entry now, long after that
+    // certificate expired, so no verifier would accept the bundle.
+    let integrated = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let logged = serde_json::json!({
+        "1".repeat(64): {
+            "body": "e30=",
+            "integratedTime": integrated,
+            "logID": "2".repeat(64),
+            "logIndex": 1,
+        },
+    })
+    .to_string();
     let (sigstore, received) = stand_in(move |request_line| {
         if request_line.starts_with("POST /api/v2/signingCert ") {
             (200, issued.clone())
         } else {
-            (500, String::new())
+            (201, logged.clone())
         }
     });
     let mut config: serde_json::Value =
@@ -2556,35 +2653,7 @@ fn keyless_create_declares_the_identity_fulcio_certified() {
     config["caUrls"][0]["url"] = sigstore.clone().into();
     std::fs::write(d.join("signing_config.json"), config.to_string()).unwrap();
 
-    let part = |value: serde_json::Value| {
-        use base64::Engine as _;
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
-    };
-    let token = format!(
-        "{}.{}.c2lnbmF0dXJl",
-        part(serde_json::json!({"alg": "RS256", "typ": "JWT"})),
-        part(serde_json::json!({
-            "iss": "https://token.example.com",
-            "sub": "repo:jdx/hk:ref:refs/tags/v2.3.0",
-            "aud": "sigstore",
-            "exp": 4_102_444_800_u64,
-        })),
-    );
-    let output = Command::new(env!("CARGO_BIN_EXE_packslip"))
-        .current_dir(d)
-        .env("SIGSTORE_ID_TOKEN", token)
-        .args([
-            "create",
-            "--project",
-            "github.com/jdx/hk",
-            "--version",
-            "2.3.0",
-            "--signing-config",
-            "signing_config.json",
-            "tool.tar.xz",
-        ])
-        .output()
-        .unwrap();
+    let output = keyless_create(d);
     let err = String::from_utf8_lossy(&output.stderr);
     let next = || {
         received
@@ -2602,7 +2671,11 @@ fn keyless_create_declares_the_identity_fulcio_certified() {
         "{log_request}"
     );
     assert!(!output.status.success());
-    assert!(err.contains("transparency log"), "{err}");
+    assert!(
+        err.contains("outside the certificate's validity from 2026-09-26T19:59:21Z"),
+        "{err}"
+    );
+    assert!(!d.join("packslip.sigstore.json").exists());
 
     let entry: serde_json::Value = serde_json::from_str(&body).unwrap();
     let envelope: serde_json::Value = serde_json::from_str(

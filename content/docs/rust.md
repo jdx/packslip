@@ -420,8 +420,8 @@ the whole command.
 
 ## Publish a release
 
-The `create` feature builds a statement from built artifacts, and
-`sigstore::sign` signs it:
+The `create` feature builds a statement from built artifacts. The signer
+is certified (`Signer::certify`), and `Certified::sign` signs it:
 
 ```sh
 cargo add packslip --no-default-features --features create
@@ -462,8 +462,10 @@ fn publish() -> Result<(), Box<dyn Error>> {
   request; `signer.identity()` gives the matching `identity` block.
 - `signer.certify(&instance)` gets a keyless signer its certificate from
   the instance's Fulcio, which decides the identity the certificate names.
-  `created.with_identity(signer.identity())` declares that identity, and
-  `signer.sign` refuses a statement that declares another. Certify after
+  `created.with_identity(signer.identity())` declares that identity.
+  For a keyless signer, `signer.sign` refuses a release or release list
+  that declares another identity, before anything is logged; a key signs
+  what it is given. Certify after
   `create`: a Fulcio certificate is valid for minutes, and `create` reads
   every artifact. `Instance::from_signing_config` signs through a private
   instance instead of the public one.
