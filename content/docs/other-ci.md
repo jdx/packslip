@@ -57,18 +57,22 @@ identity, such as a GitHub Actions job with `id-token: write`. Outside
 GitHub Actions, put the job's token in `SIGSTORE_ID_TOKEN`. Sigstore's
 public Fulcio service must accept its issuer.
 
-`packslip create` declares the token's identity in the statement without
-checking that Fulcio certifies the same one. Consumers refuse the bundle
-when the two differ:
+`packslip create` gets the certificate from Fulcio before signing and
+declares the identity and issuer it names, so the statement always matches
+the certificate:
 
-| Token from | Identity the statement declares | Bundle verifies |
-| --- | --- | --- |
-| GitHub Actions | The workflow file and ref, such as `https://github.com/owner/mytool/.github/workflows/release.yml@refs/tags/v1.2.3` | Yes |
-| GitLab CI | The pipeline file and ref, such as `https://gitlab.com/group/mytool//.gitlab-ci.yml@refs/tags/v1.2.3` | Yes |
-| Any other issuer | The token's verified email, or else its subject | Only when Fulcio certifies that value, as for an `accounts.google.com` email |
+| Token from | Identity Fulcio certifies |
+| --- | --- |
+| GitHub Actions | The workflow file and ref, such as `https://github.com/owner/mytool/.github/workflows/release.yml@refs/tags/v1.2.3` |
+| GitLab CI | The pipeline file and ref, such as `https://gitlab.com/group/mytool//.gitlab-ci.yml@refs/tags/v1.2.3` |
+| Buildkite, CircleCI | A pipeline URL |
+| Any other issuer | What Fulcio's configuration for that issuer names, usually the token's verified email or else its subject |
 
-Buildkite and CircleCI certificates name a pipeline URL instead, so
-[sign those releases with a key](#sign-with-a-key).
+Consumers must still accept that identity. For a `github.com` or
+`gitlab.com` project they derive it from the project name, which matches
+only a GitHub Actions or GitLab CI identity, so sign such a project's
+releases there or [with a key](#sign-with-a-key). For another project,
+consumers pin the identity with `--identity` or `--identity-prefix`.
 
 Verify each bundle in the job, with the issuer and identity you expect,
 before you publish it. `packslip create` prints the identity it declared

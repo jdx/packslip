@@ -515,16 +515,12 @@ impl Certified {
                     .map_err(|e| Error::Log(e.to_string()))?
                     .to_bundle_entry(sigstore_types::KindVersion::DsseV001)
                     .map_err(|e| Error::Log(e.to_string()))?;
-                // Verification needs the entry integrated while the
-                // certificate was valid, by the log's clock rather than
-                // this machine's, which can be off from it.
-                if let Some(integrated) = log_entry.integrated_time
-                    && !(not_before..=not_after).contains(&integrated)
-                {
-                    return Err(Error::Log(format!(
-                        "the log integrated the entry at {integrated}, outside the certificate's validity from {not_before} to {not_after}"
-                    )));
-                }
+                check_certificate_lifetime(
+                    log_entry.integrated_time,
+                    not_before,
+                    not_after,
+                    self.instance.tsa_url().is_some(),
+                )?;
                 let mut bundle = BundleV03::with_certificate_and_dsse(certificate, envelope)
                     .with_tlog_entry(log_entry);
                 if let Some(tsa) = self.instance.tsa_url() {
@@ -586,6 +582,43 @@ impl Certified {
         wait_for_integrated_time(&bundle, jiff::Timestamp::now());
         bundle.to_json().map_err(|e| Error::Sign(e.to_string()))
     }
+}
+
+/// How long before the certificate expires the log must integrate a keyless
+/// entry when a timestamp authority will also stamp it: the timestamp
+/// client's 30-second request timeout, plus room for the log's and the
+/// authority's clocks to differ. The authority's time is signed, and reading
+/// it needs the instance's trusted root, which signing does not have.
+#[cfg(feature = "sign")]
+const TIMESTAMP_ALLOWANCE: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
+
+/// Verification needs every time it checks to fall inside the certificate's
+/// validity: the log's integrated time, which signing reads as the log
+/// reported it rather than by this machine's clock, and the timestamp
+/// authority's, which comes within [`TIMESTAMP_ALLOWANCE`] after it.
+#[cfg(feature = "sign")]
+fn check_certificate_lifetime(
+    integrated: Option<jiff::Timestamp>,
+    not_before: jiff::Timestamp,
+    not_after: jiff::Timestamp,
+    timestamped: bool,
+) -> Result<(), Error> {
+    let Some(integrated) = integrated else {
+        return Err(Error::Log(
+            "the log reported no integrated time for the entry, which verification needs".into(),
+        ));
+    };
+    if !(not_before..=not_after).contains(&integrated) {
+        return Err(Error::Log(format!(
+            "the log integrated the entry at {integrated}, outside the certificate's validity from {not_before} to {not_after}"
+        )));
+    }
+    if timestamped && integrated + TIMESTAMP_ALLOWANCE > not_after {
+        return Err(Error::Log(format!(
+            "the log integrated the entry at {integrated}, too close to the certificate's expiry at {not_after} for the timestamp to fall inside it; certify the signer again"
+        )));
+    }
+    Ok(())
 }
 
 /// Refuse a packslip release or release list that declares another signer
@@ -1300,6 +1333,46 @@ mod tests {
             Instance::from_signing_config(sigstore_trust_root::SIGSTORE_GITHUB_SIGNING_CONFIG),
             Err(Error::Sign(_))
         ));
+    }
+
+    #[cfg(feature = "sign")]
+    #[test]
+    fn a_keyless_entry_must_be_integrated_while_the_certificate_is_valid() {
+        let not_before: jiff::Timestamp = "2026-09-26T19:59:21Z".parse().unwrap();
+        let not_after: jiff::Timestamp = "2026-09-26T20:09:21Z".parse().unwrap();
+        let check = |integrated: Option<&str>, timestamped: bool| {
+            check_certificate_lifetime(
+                integrated.map(|t| t.parse().unwrap()),
+                not_before,
+                not_after,
+                timestamped,
+            )
+            .map_err(|e| e.to_string())
+        };
+        check(Some("2026-09-26T20:00:00Z"), true).unwrap();
+        check(Some("2026-09-26T20:09:00Z"), false).unwrap();
+        for (integrated, timestamped, error) in [
+            (None, false, "no integrated time"),
+            (
+                Some("2026-09-26T19:59:00Z"),
+                false,
+                "outside the certificate's validity",
+            ),
+            (
+                Some("2026-09-26T20:10:00Z"),
+                false,
+                "outside the certificate's validity",
+            ),
+            // The timestamp would come after the certificate expired.
+            (
+                Some("2026-09-26T20:09:00Z"),
+                true,
+                "too close to the certificate's expiry",
+            ),
+        ] {
+            let err = check(integrated, timestamped).unwrap_err();
+            assert!(err.contains(error), "{integrated:?}: {err}");
+        }
     }
 
     #[cfg(feature = "sign")]
