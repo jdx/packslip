@@ -71,8 +71,11 @@ the certificate:
 Consumers must still accept that identity. For a `github.com` or
 `gitlab.com` project they derive it from the project name, which matches
 only a GitHub Actions or GitLab CI identity, so sign such a project's
-releases there or [with a key](#sign-with-a-key). For another project,
-consumers pin the identity with `--identity` or `--identity-prefix`.
+releases there. To sign from anywhere else, use a domain project, keylessly
+or [with a key](#sign-with-a-key): `packslip install` refuses a key-signed
+forge project. Consumers of a keylessly signed domain project pin the
+issuer with `--issuer` along with the identity, with `--identity` or
+`--identity-prefix`, so the same identity from another issuer is refused.
 
 Verify each bundle in the job, with the issuer and identity you expect,
 before you publish it. `packslip create` prints the identity it declared
