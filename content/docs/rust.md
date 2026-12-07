@@ -420,8 +420,8 @@ the whole command.
 
 ## Publish a release
 
-The `create` feature builds a statement from built artifacts, and
-`sigstore::sign` signs it:
+The `create` feature builds a statement from built artifacts. The signer
+is certified (`Signer::certify`), and `Certified::sign` signs it:
 
 ```sh
 cargo add packslip --no-default-features --features create
@@ -432,7 +432,7 @@ use std::error::Error;
 use std::path::Path;
 
 use packslip::create::{ArtifactInput, Request};
-use packslip::sigstore::Signer;
+use packslip::sigstore::{Instance, Signer};
 use packslip::Bin;
 
 fn publish() -> Result<(), Box<dyn Error>> {
@@ -450,7 +450,9 @@ fn publish() -> Result<(), Box<dyn Error>> {
         }],
         ..Request::new("mytool.example.com", "1.2.3", signer.identity())
     })?;
-    let bundle = packslip::sigstore::sign(signer, &created.document)?;
+    let signer = signer.certify(&Instance::public_good()?)?;
+    let created = created.with_identity(signer.identity())?;
+    let bundle = signer.sign(&created.document)?;
     std::fs::write("packslip.sigstore.json", bundle)?;
     Ok(())
 }
@@ -458,6 +460,15 @@ fn publish() -> Result<(), Box<dyn Error>> {
 
 - `Request::new(project, version, identity)` starts a vendor-attested
   request; `signer.identity()` gives the matching `identity` block.
+- `signer.certify(&instance)` gets a keyless signer its certificate from
+  the instance's Fulcio, which decides the identity the certificate names.
+  `created.with_identity(signer.identity())` declares that identity.
+  For a keyless signer, `signer.sign` refuses a release or release list
+  that declares another identity, before anything is logged; a key signs
+  what it is given. Certify after
+  `create`: a Fulcio certificate is valid for minutes, and `create` reads
+  every artifact. `Instance::from_signing_config` signs through a private
+  instance instead of the public one.
 - `ArtifactInput::new(path)` infers the platform and format from the file
   name, as
   [How `packslip create` reads file names](/docs/release-toml/#how-packslip-create-reads-file-names)
@@ -468,5 +479,5 @@ fn publish() -> Result<(), Box<dyn Error>> {
 - `create::create_release_list` builds a release list from released
   bundles; sign its `document` the same way.
 
-`sigstore::sign` and `ambient_identity` block on their own async runtime,
+`certify`, `sign` and `ambient_identity` block on their own async runtime,
 so call them from synchronous code, not from inside an async task.

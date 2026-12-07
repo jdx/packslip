@@ -57,18 +57,25 @@ identity, such as a GitHub Actions job with `id-token: write`. Outside
 GitHub Actions, put the job's token in `SIGSTORE_ID_TOKEN`. Sigstore's
 public Fulcio service must accept its issuer.
 
-`packslip create` declares the token's identity in the statement without
-checking that Fulcio certifies the same one. Consumers refuse the bundle
-when the two differ:
+`packslip create` gets the certificate from Fulcio before signing and
+declares the identity and issuer it names, so the statement always matches
+the certificate:
 
-| Token from | Identity the statement declares | Bundle verifies |
-| --- | --- | --- |
-| GitHub Actions | The workflow file and ref, such as `https://github.com/owner/mytool/.github/workflows/release.yml@refs/tags/v1.2.3` | Yes |
-| GitLab CI | The pipeline file and ref, such as `https://gitlab.com/group/mytool//.gitlab-ci.yml@refs/tags/v1.2.3` | Yes |
-| Any other issuer | The token's verified email, or else its subject | Only when Fulcio certifies that value, as for an `accounts.google.com` email |
+| Token from | Identity Fulcio certifies |
+| --- | --- |
+| GitHub Actions | The workflow file and ref, such as `https://github.com/owner/mytool/.github/workflows/release.yml@refs/tags/v1.2.3` |
+| GitLab CI | The pipeline file and ref, such as `https://gitlab.com/group/mytool//.gitlab-ci.yml@refs/tags/v1.2.3` |
+| Buildkite, CircleCI | A pipeline URL |
+| Any other issuer | What Fulcio's configuration for that issuer names, usually the token's verified email or else its subject |
 
-Buildkite and CircleCI certificates name a pipeline URL instead, so
-[sign those releases with a key](#sign-with-a-key).
+Consumers must still accept that identity. For a `github.com` or
+`gitlab.com` project they derive it from the project name, which matches
+only a GitHub Actions or GitLab CI identity, so sign such a project's
+releases there. To sign from anywhere else, use a domain project, keylessly
+or [with a key](#sign-with-a-key): `packslip install` refuses a key-signed
+forge project. Consumers of a keylessly signed domain project pin the
+issuer with `--issuer` along with the identity, with `--identity` or
+`--identity-prefix`, so the same identity from another issuer is refused.
 
 Verify each bundle in the job, with the issuer and identity you expect,
 before you publish it. `packslip create` prints the identity it declared
@@ -209,6 +216,52 @@ Keep `--no-log` for air-gapped releases and local trials
 ([Unlogged bundles](/release/v1/#unlogged-bundles));
 [Transparency log and unlogged bundles](/docs/trust/#transparency-log-and-unlogged-bundles)
 says which consumers accept them.
+
+## Sign with a private Sigstore instance
+
+By default, keyless signatures are certified by Sigstore's public Fulcio,
+and every logged signature goes to its public Rekor. Both publish what
+they record. A keyless certificate names the repository, workflow, and
+tag, so the public log lists every repository that signs a release, private
+ones included.
+
+If your organization runs its own Fulcio and Rekor, sign against them with
+`--signing-config`, giving the instance's Sigstore `signing_config.json`,
+such as one `cosign signing-config create` writes:
+
+```sh
+packslip create \
+  --project github.com/acme/internal-tool \
+  --version 1.2.3 \
+  --bin internal-tool \
+  --url-base https://github.com/acme/internal-tool/releases/download/v1.2.3 \
+  --signing-config signing_config.json \
+  --out dist \
+  dist/internal-tool-1.2.3-linux-x64.tar.gz
+```
+
+The signature, and for a keyless signature the certificate, are then
+recorded only in your instance's log. `--signing-config` works with
+keyless signing and with `--key`, and `packslip releases` takes it too.
+
+The config must list a Rekor v1 log, even if it also lists a v2 one.
+packslip records signatures as Rekor v1 DSSE entries, and Rekor v2 cannot
+log an Ed25519 key signature. Each signature goes to one v1 log, whatever
+the config's log selector says. A timestamp authority is optional, and a
+config without a Fulcio CA can still log key signatures. A config that lists no log, such as GitHub's
+instance for private repositories, is refused: keyless signatures must be
+logged.
+
+packslip sends the CI job's identity token to Fulcio only over HTTPS, or
+over plain HTTP to a loopback address such as a port-forward, and follows
+no redirect to anywhere else. The statement declares the identity your
+Fulcio puts in the certificate, whatever its issuer configuration maps the
+token to.
+
+Consumers verify against your instance's `trusted_root.json`, not
+Sigstore's. Give it to `packslip verify` and `packslip install` with
+`--trusted-root`. A consumer that has only Sigstore's public trust root
+refuses your releases.
 
 ## Link build provenance
 

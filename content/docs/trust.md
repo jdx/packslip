@@ -73,7 +73,9 @@ the committable verifier refuse every unlogged bundle. See
 Checking a log entry and a certificate needs Sigstore's trust root.
 `packslip install` refreshes it over TUF by default; `packslip verify` and
 `packslip pin` use the root embedded in the binary. `--trusted-root`
-replaces either with your own `trusted_root.json`.
+replaces either with your own `trusted_root.json`, such as the root of a
+[private Sigstore instance](/docs/other-ci/#sign-with-a-private-sigstore-instance)
+the release was signed with.
 [Compatibility and support](/docs/compatibility/) says how long an
 embedded root stays usable.
 

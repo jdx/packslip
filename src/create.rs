@@ -133,6 +133,20 @@ pub struct Created {
     pub statement: Statement,
 }
 
+impl Created {
+    /// The same statement declaring `identity`: for a keyless signer, the
+    /// identity Fulcio certified ([`Certified::identity`]), which is known
+    /// only once the signer is certified.
+    ///
+    /// [`Certified::identity`]: crate::sigstore::Certified::identity
+    pub fn with_identity(mut self, identity: Identity) -> Result<Created, Error> {
+        self.statement.predicate.identity = identity;
+        self.statement.validate()?;
+        self.document = self.statement.canonical_bytes();
+        Ok(self)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{path}: {source}")]
@@ -769,6 +783,16 @@ pub struct ListRequest<'a> {
 pub struct CreatedList {
     pub document: Vec<u8>,
     pub statement: ReleaseListStatement,
+}
+
+impl CreatedList {
+    /// The same list declaring `identity`, as [`Created::with_identity`].
+    pub fn with_identity(mut self, identity: Identity) -> Result<CreatedList, Error> {
+        self.statement.predicate.identity = identity;
+        self.statement.validate()?;
+        self.document = self.statement.canonical_bytes();
+        Ok(self)
+    }
 }
 
 /// Build and validate the release list from released bundles. The bundles

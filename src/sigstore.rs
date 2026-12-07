@@ -2,7 +2,9 @@
 //! bundle carrying the statement as an in-toto DSSE envelope. It is signed
 //! either keylessly, with an ephemeral key certified by Fulcio for an OIDC
 //! identity, or with a long-lived Ed25519 key; either way the signature is
-//! logged to Rekor, and the bundle carries the log entry.
+//! logged to Rekor, and the bundle carries the log entry. Signatures go to
+//! the public-good Sigstore instance unless the signer names another
+//! instance's Fulcio and Rekor with a signing config ([`Instance`]).
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
@@ -12,14 +14,20 @@ use sha2::Digest as _;
 #[cfg(feature = "sign")]
 use sigstore_bundle::{BundleV03, VerificationMaterialV03};
 #[cfg(feature = "sign")]
+use sigstore_crypto::KeyPair;
+#[cfg(feature = "sign")]
+use sigstore_fulcio::FulcioClient;
+#[cfg(feature = "sign")]
 use sigstore_oidc::IdentityToken;
 #[cfg(feature = "sign")]
-use sigstore_rekor::{DsseEntry, RekorClient};
+use sigstore_rekor::{DsseEntry, RekorApiVersion, RekorClient};
 #[cfg(feature = "sign")]
-use sigstore_sign::SigningContext;
-#[cfg(feature = "sign")]
-use sigstore_trust_root::SigstoreInstance;
+use sigstore_trust_root::{SIGSTORE_PRODUCTION_SIGNING_CONFIG, SigningConfig};
 use sigstore_trust_root::{SIGSTORE_PRODUCTION_TRUSTED_ROOT, TrustedRoot};
+#[cfg(feature = "sign")]
+use sigstore_tsa::TimestampClient;
+#[cfg(feature = "sign")]
+use sigstore_types::DerCertificate;
 use sigstore_types::{Artifact, Bundle, DerPublicKey, Sha256Hash, SignatureContent};
 #[cfg(feature = "sign")]
 use sigstore_types::{DsseEnvelope, DsseSignature, KeyId, PayloadBytes, SignatureBytes};
@@ -31,10 +39,6 @@ use crate::minisign::{PublicKey, key_id_hex};
 
 pub const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
 pub const GITLAB_ISSUER: &str = "https://gitlab.com";
-/// The public-good Rekor log that key signatures are submitted to; keyless
-/// signing takes its log from the instance's embedded signing config.
-#[cfg(feature = "sign")]
-const PUBLIC_REKOR_URL: &str = "https://rekor.sigstore.dev";
 pub const IN_TOTO_PAYLOAD_TYPE: &str = "application/vnd.in-toto+json";
 
 /// The environment variable a caller may set to hand over an OIDC token
@@ -94,13 +98,14 @@ fn runtime() -> Result<tokio::runtime::Runtime, Error> {
         .map_err(|e| Error::Sign(format!("tokio runtime: {e}")))
 }
 
-/// An OIDC identity ready to sign with, and what Fulcio will put in the
-/// certificate for it.
+/// An OIDC identity ready to sign with, and what Fulcio is expected to put
+/// in the certificate for it.
 #[cfg(feature = "sign")]
 pub struct OidcIdentity {
     token: IdentityToken,
-    /// The certificate subject identity: a workflow URI for CI, an email
-    /// for a person.
+    /// The certificate subject identity the token's claims predict: a
+    /// workflow URI for CI, an email for a person. The certificate decides;
+    /// see [`Signer::certify`].
     pub identity: String,
     pub issuer: String,
 }
@@ -147,8 +152,10 @@ pub fn ambient_identity() -> Result<OidcIdentity, Error> {
     }
 }
 
-/// What Fulcio writes as the certificate's subject for this token: for CI
-/// tokens the workflow URI, otherwise the verified email or the subject.
+/// What the public-good Fulcio writes as the certificate's subject for this
+/// token: for CI tokens the workflow URI, otherwise the verified email or
+/// the subject. Another instance maps its issuers as it is configured to,
+/// so this is a prediction; `Certified::identity` is the certificate's.
 pub fn certificate_identity(jwt: &str) -> Result<String, Error> {
     let payload = jwt
         .split('.')
@@ -195,7 +202,9 @@ pub enum Signer {
 
 #[cfg(feature = "sign")]
 impl Signer {
-    /// The `identity` block a document signed by this signer declares.
+    /// The `identity` block a document signed by this signer declares. For
+    /// a keyless signer this predicts the certificate's identity from the
+    /// token's claims; declare [`Certified::identity`] in what you sign.
     pub fn identity(&self) -> crate::model::Identity {
         match self {
             Signer::Oidc(oidc) => crate::model::Identity {
@@ -243,67 +252,429 @@ pub fn key_hint(key: &PublicKey) -> String {
     BASE64.encode(sha2::Sha256::digest(spki_der(key)))
 }
 
-/// Sign `statement` (the payload bytes) into a sigstore bundle, returned
-/// as JSON.
+/// The Sigstore instance a signature goes to: the Fulcio CA that certifies
+/// a keyless signer, and the Rekor log that records every logged signature.
+///
+/// packslip logs to a Rekor v1 log. Rekor v2 takes no DSSE entries, logs no
+/// pure Ed25519 signature, and gives an entry no integrated time, so a
+/// signing config must list an eligible v1 log even when it also lists a v2
+/// one. A signature is recorded in one log, whatever the config's log
+/// selector asks: a packslip bundle carries one log entry, and that entry is
+/// what consumers check.
 #[cfg(feature = "sign")]
-pub fn sign(signer: Signer, statement: &[u8]) -> Result<String, Error> {
-    let rt = runtime()?;
-    let bundle = match signer {
-        Signer::Oidc(oidc) => {
-            let context = SigningContext::from_embedded(SigstoreInstance::PublicGood)
-                .map_err(|e| Error::Sign(e.to_string()))?;
-            let signer = context.signer(oidc.token);
-            rt.block_on(signer.sign_raw_statement(statement))
-                .map_err(|e| Error::Sign(e.to_string()))?
+#[derive(Debug, Clone)]
+pub struct Instance {
+    /// None for an instance that only logs key signatures.
+    fulcio_url: Option<String>,
+    rekor_url: String,
+    /// The timestamp authority a keyless signature is also stamped by, when
+    /// the instance runs one. A Rekor v1 entry's integrated time is enough
+    /// without it.
+    tsa_url: Option<String>,
+}
+
+#[cfg(feature = "sign")]
+impl Instance {
+    /// The public-good instance, from the signing config built into
+    /// sigstore.
+    pub fn public_good() -> Result<Self, Error> {
+        Self::from_signing_config(SIGSTORE_PRODUCTION_SIGNING_CONFIG)
+    }
+
+    /// The instance a Sigstore `signing_config.json` describes, such as one
+    /// `cosign signing-config create` writes for a private deployment.
+    /// Consumers then verify against that instance's `trusted_root.json`.
+    pub fn from_signing_config(json: &str) -> Result<Self, Error> {
+        let config = SigningConfig::from_json(json).map_err(signing_config_error)?;
+        let Some(rekor) = config.rekor_url(Some(RekorApiVersion::V1.major())) else {
+            return Err(signing_config_error(
+                "it lists no current Rekor v1 log; packslip records signatures in a Rekor v1 log",
+            ));
+        };
+        Ok(Self {
+            fulcio_url: config.fulcio_url().map(|e| e.url.clone()),
+            rekor_url: rekor.url.clone(),
+            tsa_url: config.tsa_url().map(|e| e.url.clone()),
+        })
+    }
+
+    /// The Fulcio CA that certifies keyless signers, if the instance runs
+    /// one.
+    pub fn fulcio_url(&self) -> Option<&str> {
+        self.fulcio_url.as_deref()
+    }
+
+    /// The Rekor v1 log signatures are recorded in.
+    pub fn rekor_url(&self) -> &str {
+        &self.rekor_url
+    }
+
+    /// The timestamp authority keyless signatures are also stamped by, if
+    /// the instance runs one.
+    pub fn tsa_url(&self) -> Option<&str> {
+        self.tsa_url.as_deref()
+    }
+
+    fn required_fulcio_url(&self) -> Result<&str, Error> {
+        self.fulcio_url.as_deref().ok_or_else(|| {
+            signing_config_error(
+                "it lists no current Fulcio CA, which keyless signing needs; sign with --key",
+            )
+        })
+    }
+}
+
+/// A signing config that cannot be used, reported as a signing error:
+/// [`Error`] is exhaustive, so a variant of its own would break the API.
+#[cfg(feature = "sign")]
+fn signing_config_error(why: impl std::fmt::Display) -> Error {
+    Error::Sign(format!("signing config: {why}"))
+}
+
+/// A Fulcio client that sends the identity token only over HTTPS, or plain
+/// HTTP to a loopback address (a port-forward, a test), and follows a
+/// redirect only to such a URL.
+#[cfg(feature = "sign")]
+fn fulcio_client(url: &str) -> Result<FulcioClient, Error> {
+    use sigstore_fulcio::reqwest;
+
+    fn sends_token_safely(url: &reqwest::Url) -> bool {
+        let host = url.host_str().unwrap_or_default();
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        url.scheme() == "https"
+            || url.scheme() == "http"
+                && (host.eq_ignore_ascii_case("localhost")
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback()))
+    }
+
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|e| signing_config_error(format!("Fulcio URL {url:?}: {e}")))?;
+    if !sends_token_safely(&parsed) {
+        return Err(signing_config_error(format!(
+            "Fulcio URL {url:?} is not https, so the identity token would cross the network in cleartext; plain http is accepted only for a loopback address"
+        )));
+    }
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .user_agent(concat!("packslip/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else if sends_token_safely(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("Fulcio redirected to a URL that is not https")
+            }
+        }))
+        .build()
+        .map_err(|e| Error::Sign(format!("Fulcio: {e}")))?;
+    FulcioClient::builder(url)
+        .with_http_client(http)
+        .build()
+        .map_err(|e| Error::Sign(format!("Fulcio: {e}")))
+}
+
+/// A signer ready to sign through one instance. A keyless signer holds an
+/// ephemeral key and the certificate the instance's Fulcio issued for it,
+/// so [`Certified::identity`] is the identity that certificate names.
+#[cfg(feature = "sign")]
+pub struct Certified {
+    instance: Instance,
+    signer: CertifiedSigner,
+}
+
+#[cfg(feature = "sign")]
+enum CertifiedSigner {
+    Keyless {
+        key_pair: KeyPair,
+        certificate: DerCertificate,
+        identity: String,
+        issuer: String,
+        not_before: jiff::Timestamp,
+        not_after: jiff::Timestamp,
+    },
+    Key {
+        key: SecretKey,
+        log: bool,
+    },
+}
+
+#[cfg(feature = "sign")]
+impl Signer {
+    /// Get ready to sign through `instance`. A keyless signer asks the
+    /// instance's Fulcio for a certificate now. Fulcio decides the identity
+    /// a certificate names from its own configuration for the token's
+    /// issuer, so a statement should declare [`Certified::identity`], not
+    /// [`Signer::identity`], which only predicts it from the token's claims.
+    ///
+    /// A Fulcio certificate is valid for minutes, so certify once the
+    /// statement's slow parts (reading and digesting artifacts) are done.
+    pub fn certify(self, instance: &Instance) -> Result<Certified, Error> {
+        let signer = match self {
+            Signer::Oidc(oidc) => {
+                let fulcio = fulcio_client(instance.required_fulcio_url()?)?;
+                let key_pair =
+                    KeyPair::generate_ecdsa_p256().map_err(|e| Error::Sign(e.to_string()))?;
+                let issued = runtime()?
+                    .block_on(fulcio.create_signing_certificate(&oidc.token, &key_pair))
+                    .map_err(|e| Error::Sign(format!("Fulcio: {e}")))?;
+                let certificate = issued.leaf_certificate().clone();
+                let info = sigstore_crypto::parse_certificate_info(&certificate)
+                    .map_err(|e| Error::Sign(format!("Fulcio certificate: {e}")))?;
+                let identity = info
+                    .identity
+                    .map(|san| san.as_str().to_owned())
+                    .filter(|san| !san.is_empty())
+                    .ok_or_else(|| {
+                        Error::Sign("the Fulcio certificate names no subject identity".into())
+                    })?;
+                let issuer = info.issuer.filter(|i| !i.is_empty()).ok_or_else(|| {
+                    Error::Sign("the Fulcio certificate names no OIDC issuer".into())
+                })?;
+                CertifiedSigner::Keyless {
+                    key_pair,
+                    certificate,
+                    identity,
+                    issuer,
+                    not_before: info.not_before,
+                    not_after: info.not_after,
+                }
+            }
+            Signer::Key { key, log } => CertifiedSigner::Key { key, log },
+        };
+        Ok(Certified {
+            instance: instance.clone(),
+            signer,
+        })
+    }
+}
+
+#[cfg(feature = "sign")]
+impl Certified {
+    /// The `identity` block a document signed by this signer declares. For
+    /// a keyless signer it is the certificate's subject identity and issuer.
+    pub fn identity(&self) -> crate::model::Identity {
+        match &self.signer {
+            CertifiedSigner::Keyless {
+                identity, issuer, ..
+            } => crate::model::Identity {
+                scheme: crate::model::Scheme::SigstoreOidc,
+                key_id: identity.clone(),
+                issuer: Some(issuer.clone()),
+                pin_workflow: None,
+            },
+            CertifiedSigner::Key { key, .. } => crate::model::Identity {
+                scheme: crate::model::Scheme::SigstoreKey,
+                key_id: key_id_hex(&key.public_key().key_id),
+                issuer: None,
+                pin_workflow: None,
+            },
         }
-        Signer::Key { key, log } => {
-            let pae = sigstore_types::pae(IN_TOTO_PAYLOAD_TYPE, statement);
-            let signature = key.signing_key().sign(&pae);
-            let envelope = DsseEnvelope::new(
-                IN_TOTO_PAYLOAD_TYPE.to_string(),
-                PayloadBytes::from_bytes(statement),
-                DsseSignature::new(
-                    SignatureBytes::from_bytes(&signature.to_bytes()),
-                    KeyId::default(),
-                ),
-            );
-            let public = key.public_key();
-            let mut bundle = BundleV03::new(
-                VerificationMaterialV03::PublicKey {
-                    hint: key_hint(&public),
-                },
-                SignatureContent::DsseEnvelope(envelope.clone()),
-            );
-            if log {
-                // sigstore-rekor builds a DSSE entry only from a certificate,
-                // so a key-signed one is deserialized from its wire form.
-                let entry: DsseEntry = serde_json::from_value(serde_json::json!({
-                    "apiVersion": "0.0.1",
-                    "kind": "dsse",
-                    "spec": {
-                        "proposedContent": {
-                            "envelope": serde_json::to_string(&envelope)
-                                .map_err(|e| Error::Sign(e.to_string()))?,
-                            "verifiers": [BASE64.encode(spki_pem(&public))],
-                        },
-                    },
-                }))
-                .map_err(|e| Error::Sign(e.to_string()))?;
-                let rekor =
-                    RekorClient::new(PUBLIC_REKOR_URL).map_err(|e| Error::Log(e.to_string()))?;
+    }
+
+    /// Sign `statement` (the payload bytes) into a sigstore bundle,
+    /// returned as JSON. For a keyless signer, a packslip release or release
+    /// list whose `identity` names another signer than the certificate, or
+    /// that consumers could not read, is refused before anything is logged,
+    /// since no consumer would accept the bundle. Another in-toto statement
+    /// is signed as it is. A key signs whatever it is given, so a test can
+    /// make the mismatched bundle a verifier must refuse.
+    pub fn sign(self, statement: &[u8]) -> Result<String, Error> {
+        if matches!(self.signer, CertifiedSigner::Keyless { .. }) {
+            check_declared_signer(statement, &self.identity())?;
+        }
+        let rt = runtime()?;
+        let bundle = match self.signer {
+            CertifiedSigner::Keyless {
+                key_pair,
+                certificate,
+                not_before,
+                not_after,
+                ..
+            } => {
+                // What sigstore-sign checked of any statement it signed.
+                serde_json::from_slice::<sigstore_types::Statement>(statement)
+                    .map_err(|e| Error::Payload(e.to_string()))?;
+                let pae = sigstore_types::pae(IN_TOTO_PAYLOAD_TYPE, statement);
+                let signature = key_pair
+                    .sign(&pae)
+                    .map_err(|e| Error::Sign(e.to_string()))?;
+                let envelope = DsseEnvelope::new(
+                    IN_TOTO_PAYLOAD_TYPE.to_string(),
+                    PayloadBytes::from_bytes(statement),
+                    DsseSignature::new(signature.clone(), KeyId::default()),
+                );
+                let entry = DsseEntry::new(&envelope, &certificate)
+                    .map_err(|e| Error::Log(e.to_string()))?;
+                let rekor = RekorClient::new(self.instance.rekor_url())
+                    .map_err(|e| Error::Log(e.to_string()))?;
                 let log_entry = rt
                     .block_on(rekor.create_dsse_entry(entry))
-                    .map_err(|e| Error::Log(e.to_string()))?;
-                let entry = log_entry
+                    .map_err(|e| Error::Log(e.to_string()))?
                     .to_bundle_entry(sigstore_types::KindVersion::DsseV001)
                     .map_err(|e| Error::Log(e.to_string()))?;
-                bundle = bundle.with_tlog_entry(entry);
+                check_certificate_lifetime(
+                    log_entry.integrated_time,
+                    not_before,
+                    not_after,
+                    self.instance.tsa_url().is_some(),
+                )?;
+                let mut bundle = BundleV03::with_certificate_and_dsse(certificate, envelope)
+                    .with_tlog_entry(log_entry);
+                if let Some(tsa) = self.instance.tsa_url() {
+                    let tsa = TimestampClient::new(tsa)
+                        .map_err(|e| Error::Sign(format!("timestamp authority: {e}")))?;
+                    let timestamp = rt
+                        .block_on(tsa.timestamp_signature(&signature))
+                        .map_err(|e| Error::Sign(format!("timestamp authority: {e}")))?;
+                    bundle = bundle.with_rfc3161_timestamp(timestamp);
+                }
+                bundle.into_bundle()
             }
-            bundle.into_bundle()
-        }
+            CertifiedSigner::Key { key, log } => {
+                let pae = sigstore_types::pae(IN_TOTO_PAYLOAD_TYPE, statement);
+                let signature = key.signing_key().sign(&pae);
+                let envelope = DsseEnvelope::new(
+                    IN_TOTO_PAYLOAD_TYPE.to_string(),
+                    PayloadBytes::from_bytes(statement),
+                    DsseSignature::new(
+                        SignatureBytes::from_bytes(&signature.to_bytes()),
+                        KeyId::default(),
+                    ),
+                );
+                let public = key.public_key();
+                let mut bundle = BundleV03::new(
+                    VerificationMaterialV03::PublicKey {
+                        hint: key_hint(&public),
+                    },
+                    SignatureContent::DsseEnvelope(envelope.clone()),
+                );
+                if log {
+                    // sigstore-rekor builds a DSSE entry only from a certificate,
+                    // so a key-signed one is deserialized from its wire form.
+                    let entry: DsseEntry = serde_json::from_value(serde_json::json!({
+                        "apiVersion": "0.0.1",
+                        "kind": "dsse",
+                        "spec": {
+                            "proposedContent": {
+                                "envelope": serde_json::to_string(&envelope)
+                                    .map_err(|e| Error::Sign(e.to_string()))?,
+                                "verifiers": [BASE64.encode(spki_pem(&public))],
+                            },
+                        },
+                    }))
+                    .map_err(|e| Error::Sign(e.to_string()))?;
+                    let rekor = RekorClient::new(self.instance.rekor_url())
+                        .map_err(|e| Error::Log(e.to_string()))?;
+                    let log_entry = rt
+                        .block_on(rekor.create_dsse_entry(entry))
+                        .map_err(|e| Error::Log(e.to_string()))?;
+                    let entry = log_entry
+                        .to_bundle_entry(sigstore_types::KindVersion::DsseV001)
+                        .map_err(|e| Error::Log(e.to_string()))?;
+                    bundle = bundle.with_tlog_entry(entry);
+                }
+                bundle.into_bundle()
+            }
+        };
+        wait_for_integrated_time(&bundle, jiff::Timestamp::now());
+        bundle.to_json().map_err(|e| Error::Sign(e.to_string()))
+    }
+}
+
+/// How long before the certificate expires the log must integrate a keyless
+/// entry when a timestamp authority will also stamp it: the timestamp
+/// client's 30-second request timeout, plus room for the log's and the
+/// authority's clocks to differ. The authority's time is signed, and reading
+/// it needs the instance's trusted root, which signing does not have.
+#[cfg(feature = "sign")]
+const TIMESTAMP_ALLOWANCE: jiff::SignedDuration = jiff::SignedDuration::from_secs(60);
+
+/// Verification needs every time it checks to fall inside the certificate's
+/// validity: the log's integrated time, which signing reads as the log
+/// reported it rather than by this machine's clock, and the timestamp
+/// authority's, which comes within [`TIMESTAMP_ALLOWANCE`] after it.
+#[cfg(feature = "sign")]
+fn check_certificate_lifetime(
+    integrated: Option<jiff::Timestamp>,
+    not_before: jiff::Timestamp,
+    not_after: jiff::Timestamp,
+    timestamped: bool,
+) -> Result<(), Error> {
+    let Some(integrated) = integrated else {
+        return Err(Error::Log(
+            "the log reported no integrated time for the entry, which verification needs".into(),
+        ));
     };
-    wait_for_integrated_time(&bundle, jiff::Timestamp::now());
-    bundle.to_json().map_err(|e| Error::Sign(e.to_string()))
+    if !(not_before..=not_after).contains(&integrated) {
+        return Err(Error::Log(format!(
+            "the log integrated the entry at {integrated}, outside the certificate's validity from {not_before} to {not_after}"
+        )));
+    }
+    if timestamped && integrated + TIMESTAMP_ALLOWANCE > not_after {
+        return Err(Error::Log(format!(
+            "the log integrated the entry at {integrated}, too close to the certificate's expiry at {not_after} for the timestamp to fall inside it; certify the signer again"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a packslip release or release list that declares another signer
+/// than `signer`, read by the rules consumers read it with: a keyless
+/// signer's certificate identity and issuer, or a key's id. An in-toto
+/// statement with another predicate declares no packslip signer.
+#[cfg(feature = "sign")]
+fn check_declared_signer(statement: &[u8], signer: &crate::model::Identity) -> Result<(), Error> {
+    use crate::model::{PREDICATE_TYPE, RELEASES_PREDICATE_TYPE, Scheme};
+    let parsed: serde_json::Value =
+        serde_json::from_slice(statement).map_err(|e| Error::Payload(e.to_string()))?;
+    let declared = match parsed["predicateType"].as_str() {
+        Some(PREDICATE_TYPE) => serde_json::from_slice::<crate::model::Statement>(statement)
+            .map(|statement| statement.predicate.identity),
+        Some(RELEASES_PREDICATE_TYPE) => {
+            serde_json::from_slice::<crate::model::ReleaseListStatement>(statement)
+                .map(|list| list.predicate.identity)
+        }
+        _ => return Ok(()),
+    }
+    .map_err(|e| Error::Payload(e.to_string()))?;
+    let same_signer = declared.scheme == signer.scheme
+        && match signer.scheme {
+            Scheme::SigstoreOidc => declared.key_id == signer.key_id,
+            Scheme::SigstoreKey => declared.key_id.eq_ignore_ascii_case(&signer.key_id),
+        };
+    if !same_signer {
+        return Err(Error::Sign(format!(
+            "the statement declares signer {:?} ({:?}), but it is being signed by {:?} ({:?}); declare the signer's identity (Certified::identity)",
+            declared.key_id, declared.scheme, signer.key_id, signer.scheme
+        )));
+    }
+    if declared.issuer != signer.issuer {
+        return Err(Error::Sign(format!(
+            "the statement declares issuer {:?}, but the certificate names {:?}",
+            declared.issuer.unwrap_or_default(),
+            signer.issuer.clone().unwrap_or_default()
+        )));
+    }
+    Ok(())
+}
+
+/// Sign `statement` (the payload bytes) into a sigstore bundle with the
+/// public-good instance, returned as JSON.
+#[cfg(feature = "sign")]
+pub fn sign(signer: Signer, statement: &[u8]) -> Result<String, Error> {
+    sign_with(signer, statement, &Instance::public_good()?)
+}
+
+/// Sign `statement` (the payload bytes) into a sigstore bundle with
+/// `instance`'s Fulcio and Rekor, returned as JSON. The statement must
+/// already declare the identity Fulcio certifies; to learn it first, use
+/// [`Signer::certify`] and [`Certified::sign`].
+#[cfg(feature = "sign")]
+pub fn sign_with(signer: Signer, statement: &[u8], instance: &Instance) -> Result<String, Error> {
+    signer.certify(instance)?.sign(statement)
 }
 
 /// The longest [`sign`] waits for the local clock to reach a log entry's
@@ -876,5 +1247,206 @@ mod tests {
         assert_eq!(&der[12..], key.key.as_bytes());
         assert_eq!(key_hint(&key).len(), 44);
         assert!(spki_pem(&key).starts_with("-----BEGIN PUBLIC KEY-----\n"));
+    }
+
+    #[cfg(feature = "sign")]
+    #[test]
+    fn public_good_instance_logs_to_rekor_v1() {
+        let instance = Instance::public_good().unwrap();
+        assert_eq!(instance.fulcio_url(), Some("https://fulcio.sigstore.dev"));
+        assert_eq!(instance.rekor_url(), "https://rekor.sigstore.dev");
+        assert_eq!(
+            instance.tsa_url(),
+            Some("https://timestamp.sigstore.dev/api/v1/timestamp")
+        );
+        assert!(instance.required_fulcio_url().is_ok());
+    }
+
+    #[cfg(feature = "sign")]
+    #[test]
+    fn a_signing_config_picks_its_rekor_v1_log() {
+        let endpoint = |url: &str, major: u32| {
+            serde_json::json!({
+                "url": url,
+                "majorApiVersion": major,
+                "validFor": {"start": "2020-01-01T00:00:00Z"},
+            })
+        };
+        let config = |rekor: serde_json::Value| {
+            serde_json::json!({
+                "mediaType": "application/vnd.dev.sigstore.signingconfig.v0.2+json",
+                "caUrls": [endpoint("https://fulcio.example.com", 1)],
+                "tsaUrls": [endpoint("https://tsa.example.com/api/v1/timestamp", 1)],
+                "rekorTlogUrls": rekor,
+                "rekorTlogConfig": {"selector": "ANY"},
+            })
+            .to_string()
+        };
+
+        // With both versions listed, packslip still logs to v1.
+        let both = config(serde_json::json!([
+            endpoint("https://rekor-v2.example.com", 2),
+            endpoint("https://rekor.example.com", 1),
+        ]));
+        let instance = Instance::from_signing_config(&both).unwrap();
+        assert_eq!(instance.fulcio_url(), Some("https://fulcio.example.com"));
+        assert_eq!(instance.rekor_url(), "https://rekor.example.com");
+
+        // A selector that asks for every log, or for several, still yields
+        // the one v1 log a packslip bundle records.
+        for selector in [
+            serde_json::json!({"selector": "ALL"}),
+            serde_json::json!({"selector": "EXACT", "count": 2}),
+        ] {
+            let mut config: serde_json::Value = serde_json::from_str(&both).unwrap();
+            config["rekorTlogConfig"] = selector;
+            let instance = Instance::from_signing_config(&config.to_string()).unwrap();
+            assert_eq!(instance.rekor_url(), "https://rekor.example.com");
+        }
+
+        // A Rekor v1 entry carries its own integrated time, so a TSA is
+        // optional; an instance with no Fulcio can still log key signatures.
+        let mut bare: serde_json::Value = serde_json::from_str(&both).unwrap();
+        bare.as_object_mut().unwrap().remove("tsaUrls");
+        let instance = Instance::from_signing_config(&bare.to_string()).unwrap();
+        assert_eq!(instance.tsa_url(), None);
+        assert!(instance.required_fulcio_url().is_ok());
+        bare.as_object_mut().unwrap().remove("caUrls");
+        let instance = Instance::from_signing_config(&bare.to_string()).unwrap();
+        assert_eq!(instance.fulcio_url(), None);
+        assert_eq!(instance.rekor_url(), "https://rekor.example.com");
+        assert!(matches!(
+            instance.required_fulcio_url(),
+            Err(Error::Sign(_))
+        ));
+
+        let v2_only = config(serde_json::json!([endpoint(
+            "https://rekor-v2.example.com",
+            2
+        )]));
+        assert!(matches!(
+            Instance::from_signing_config(&v2_only),
+            Err(Error::Sign(_))
+        ));
+        // GitHub's instance keeps no transparency log.
+        assert!(matches!(
+            Instance::from_signing_config(sigstore_trust_root::SIGSTORE_GITHUB_SIGNING_CONFIG),
+            Err(Error::Sign(_))
+        ));
+    }
+
+    #[cfg(feature = "sign")]
+    #[test]
+    fn a_keyless_entry_must_be_integrated_while_the_certificate_is_valid() {
+        let not_before: jiff::Timestamp = "2026-09-26T19:59:21Z".parse().unwrap();
+        let not_after: jiff::Timestamp = "2026-09-26T20:09:21Z".parse().unwrap();
+        let check = |integrated: Option<&str>, timestamped: bool| {
+            check_certificate_lifetime(
+                integrated.map(|t| t.parse().unwrap()),
+                not_before,
+                not_after,
+                timestamped,
+            )
+            .map_err(|e| e.to_string())
+        };
+        check(Some("2026-09-26T20:00:00Z"), true).unwrap();
+        check(Some("2026-09-26T20:09:00Z"), false).unwrap();
+        for (integrated, timestamped, error) in [
+            (None, false, "no integrated time"),
+            (
+                Some("2026-09-26T19:59:00Z"),
+                false,
+                "outside the certificate's validity",
+            ),
+            (
+                Some("2026-09-26T20:10:00Z"),
+                false,
+                "outside the certificate's validity",
+            ),
+            // The timestamp would come after the certificate expired.
+            (
+                Some("2026-09-26T20:09:00Z"),
+                true,
+                "too close to the certificate's expiry",
+            ),
+        ] {
+            let err = check(integrated, timestamped).unwrap_err();
+            assert!(err.contains(error), "{integrated:?}: {err}");
+        }
+    }
+
+    #[cfg(feature = "sign")]
+    #[test]
+    fn signing_checks_the_declared_signer_of_packslip_statements() {
+        use crate::model::{Identity, Scheme};
+        const SIGNER: &str =
+            "https://github.com/jdx/hk/.github/workflows/release.yml@refs/tags/v2.3.0";
+        let bundle =
+            Bundle::from_json(include_str!("../tests/fixtures/hk-v2.3.0.sigstore.json")).unwrap();
+        let SignatureContent::DsseEnvelope(envelope) = &bundle.content else {
+            panic!("not DSSE");
+        };
+        let release: serde_json::Value =
+            serde_json::from_slice(envelope.payload.as_bytes()).unwrap();
+        let with = |identity: serde_json::Value| {
+            let mut statement = release.clone();
+            statement["predicate"]["identity"] = identity;
+            statement.to_string().into_bytes()
+        };
+        let keyless = |key_id: &str, issuer: Option<&str>| Identity {
+            scheme: Scheme::SigstoreOidc,
+            key_id: key_id.into(),
+            issuer: issuer.map(str::to_string),
+            pin_workflow: None,
+        };
+        let certified = keyless(SIGNER, Some(GITHUB_ISSUER));
+        let declared = serde_json::json!({
+            "scheme": "sigstore-oidc", "key_id": SIGNER, "issuer": GITHUB_ISSUER,
+        });
+        check_declared_signer(&with(declared.clone()), &certified).unwrap();
+
+        let refused = |identity: serde_json::Value, signer: &Identity| {
+            check_declared_signer(&with(identity), signer)
+                .unwrap_err()
+                .to_string()
+        };
+        // The token's subject, which a private Fulcio need not certify.
+        let mut guessed = declared.clone();
+        guessed["key_id"] = "repo:jdx/hk:ref:refs/tags/v2.3.0".into();
+        assert!(refused(guessed, &certified).contains("declares signer"));
+        let mut other_issuer = declared.clone();
+        other_issuer["issuer"] = "https://token.example.com".into();
+        assert!(refused(other_issuer, &certified).contains("declares issuer"));
+        // Consumers could not read a keyless identity without its issuer.
+        let mut no_issuer = declared.clone();
+        no_issuer.as_object_mut().unwrap().remove("issuer");
+        assert!(refused(no_issuer, &certified).contains("needs an issuer"));
+        // Nor accept the certificate's identity declared as a key.
+        let mut as_key = declared.clone();
+        as_key["scheme"] = "sigstore-key".into();
+        as_key.as_object_mut().unwrap().remove("issuer");
+        assert!(refused(as_key, &certified).contains("declares signer"));
+
+        // A key signer is held to its key id, in either case.
+        let key = Identity {
+            scheme: Scheme::SigstoreKey,
+            key_id: "5A0A0B8B9C6D7E1F".into(),
+            issuer: None,
+            pin_workflow: None,
+        };
+        let keyed = serde_json::json!({"scheme": "sigstore-key", "key_id": "5a0a0b8b9c6d7e1f"});
+        check_declared_signer(&with(keyed.clone()), &key).unwrap();
+        let mut other_key = keyed;
+        other_key["key_id"] = "0000000000000000".into();
+        assert!(refused(other_key, &key).contains("declares signer"));
+
+        // Another predicate declares no packslip signer.
+        let slsa = serde_json::json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "subject": [{"name": "a", "digest": {"sha256": "00"}}],
+            "predicateType": "https://slsa.dev/provenance/v1",
+            "predicate": {"buildDefinition": {}},
+        });
+        check_declared_signer(slsa.to_string().as_bytes(), &certified).unwrap();
     }
 }

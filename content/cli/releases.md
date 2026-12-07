@@ -47,6 +47,9 @@ Publish it at https://HOST/.well-known/packslip/PATH.json for a project named HO
 - **`--no-log`** — Record no Rekor transparency log entry for a key signature
 
   Needs --key, since keyless signatures are always logged. Consumers must then pass --allow-unlogged.
+- **`--signing-config <SIGNING_CONFIG>`** — Sign with the Sigstore instance this signing_config.json describes instead of the public-good one
+
+  A private Sigstore deployment's config, such as one `cosign signing-config create` writes, names its Fulcio CA and Rekor log, so the signature and the signer's identity are recorded only in that log. It must list a Rekor v1 log. Consumers verify with that instance's trusted_root.json, passed as --trusted-root. Conflicts with --no-log.
 - **`--no-pin-workflow`** — Write identity.pin_workflow: false into the list, as `packslip create --no-pin-workflow` does for a release
 
   Conflicts with --key, since only a keyless signer has a workflow. See https://packslip.dev/release/v1/#workflow-pinning
