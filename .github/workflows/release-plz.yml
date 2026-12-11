@@ -44,7 +44,7 @@ jobs:
           # token starts no workflow, so CI would never run on the
           # release PR.
           token: ${{ secrets.RELEASE_PLZ_TOKEN }}
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           cache: false
       # No rust-cache here: `mise run render` builds through mbx, which turns
@@ -52,9 +52,9 @@ jobs:
       # symlink, and restoring it made `release-plz update` fail copying the
       # project ("cannot strip prefix ... prefix not found").
       # cargo-semver-checks backs `semver_check = true` in release-plz.toml.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
-          tool: release-plz@0.3.160,cargo-semver-checks@0.48.0
+          tool: release-plz@0.5.0,cargo-semver-checks@0.52.0
       - name: Bump the version and changelog
         id: update
         env:
@@ -166,7 +166,7 @@ jobs:
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         if: steps.gate.outputs.publish == 'true'
         id: crates-io-auth
-      - uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         if: steps.gate.outputs.publish == 'true'
         with:
           command: release
