@@ -1338,7 +1338,7 @@ checksum = "87951d615e539b79093477ecd12fd25e8870d41a7f842dfb76bbda747f971117"
 
 [[package]]
 name = "packslip"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "base64",
  "blake2",
