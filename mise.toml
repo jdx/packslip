@@ -6,9 +6,9 @@ mr-boxington = { version = "latest", minimum_release_age = "0s" }
 # update the lock deliberately with `mise lock`.
 communique = { version = "latest", minimum_release_age = "0s" }
 hk = { version = "latest", minimum_release_age = "0s" }
-hugo = "0.170.1"
+hugo = "0.171.0"
 jactionlint = "latest"
-shellcheck = "0.11.0"
+shellcheck = "0.12.0"
 usage = { version = "latest", minimum_release_age = "0s" }
 
 [wrappers.cargo]
