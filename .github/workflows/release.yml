@@ -305,7 +305,7 @@ jobs:
             bin/packslip completion "$shell" > "dist/packslip.$shell"
             test -s "dist/packslip.$shell"
             grep -Fq '__complete_word__' "dist/packslip.$shell"
-            bin/packslip __complete_word__ --shell "$shell" --line 'packslip ver' | grep -Fq -- 'verify'
+            bin/packslip __complete_word__ --shell "$shell" --line 'packslip ver' | grep -F -- 'verify' >/dev/null
           done
           bash -n dist/packslip.bash
           zsh -n dist/packslip.zsh
