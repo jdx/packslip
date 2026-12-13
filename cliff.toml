@@ -34,14 +34,15 @@ body = """
 {% endfor %}
 {# No fallback to the git author: when the template mentions the author,
    release-plz looks it up for every commit, including the placeholder commit
-   it adds when only Cargo.lock changed, and that lookup fails. -#}
+   it adds when only Cargo.lock changed, and that lookup fails. The placeholder
+   ID is not a real commit and must not get a link. -#}
 {% macro commit(commit) -%}
 {% if commit.scope %}**({{commit.scope}})** {% endif -%}
 {% if commit.breaking %}**breaking** {% endif -%}
 {{ commit.message | split(pat="\n") | first | trim }}\
-{% if commit.remote.username %} by [@{{commit.remote.username}}](https://github.com/{{commit.remote.username}}){% endif %} in \
-{% if commit.remote.pr_number %}[#{{ commit.remote.pr_number }}]($REPO/pull/{{ commit.remote.pr_number }})\
-{% else %}[{{ commit.id | truncate(length=7, end="") }}]($REPO/commit/{{ commit.id }})\
+{% if commit.remote.username %} by [@{{commit.remote.username}}](https://github.com/{{commit.remote.username}}){% endif %}\
+{% if commit.remote.pr_number %} in [#{{ commit.remote.pr_number }}]($REPO/pull/{{ commit.remote.pr_number }})\
+{% elif commit.id != "0000000" %} in [{{ commit.id | truncate(length=7, end="") }}]($REPO/commit/{{ commit.id }})\
 {%- endif %}
 {% endmacro commit -%}
 """
