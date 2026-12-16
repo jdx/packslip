@@ -19,7 +19,7 @@ daily workflow merges the pull request once `final` passes
 scheduled run merges only when both cadence guards pass:
 
 - The newest release tag on `main`
-  (`git describe --tags --match 'v[0-9]*' --abbrev=0`) is at least two days
+  (`git describe --tags --match 'v[0-9]*' --abbrev=0`) is at least 6.5 days
   old, or none exists.
 - A commit subject since that tag starts with `fix` or `feat`, with an
   optional scope and `!`.
