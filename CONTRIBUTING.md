@@ -41,7 +41,7 @@ You need:
 
 `mise install` adds the rest at the versions in `mise.lock` (change it
 only with `mise lock`): Hugo and usage (site, command docs), shellcheck,
-hk, and jactionlint (lint, hooks), Communiqué (release notes), and
+hk, and arbitre (lint, hooks), Communiqué (release notes), and
 mr-boxington (`mbx`). The Cargo wrapper in `mise.toml` runs `cargo`
 through `mbx`, so `target/` is a symlink into `~/.cache/mbx`.
 
@@ -397,9 +397,9 @@ git status --short   # The regenerated files to commit.
   `mise run render` would change a committed file, so commit regenerated
   files with their source.
 - [hk](https://hk.jdx.dev) runs `cargo fmt`, `cargo clippy`,
-  `shellcheck`, and `jactionlint` from `hk.pkl`; `hk fix --all` fixes
+  `shellcheck`, and `arbitre` from `hk.pkl`; `hk fix --all` fixes
   findings, and `hk install` adds a pre-commit hook. CI's
-  `JACTIONLINT_ONLINE=1` also flags vulnerable, impostor, and stale
+  `ARBITRE_ONLINE=1` also flags vulnerable, impostor, and stale
   action references.
 - `cargo test --all-features` includes `tests/action.rs`, which runs
   `action.yml`'s create step against a mock CLI (alone:
