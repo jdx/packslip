@@ -14,8 +14,8 @@ local linters = new Mapping<String, Step> {
         fix = "cargo clippy -q --no-default-features --all-targets --fix --allow-dirty --allow-staged -- -D warnings"
     }
     ["shellcheck"] = Builtins.shellcheck
-    // lints GitHub Actions workflows (jdx/jactionlint, a maintained actionlint fork)
-    ["jactionlint"] {
+    // lints GitHub Actions workflows (jdx/arbitre, a maintained actionlint fork)
+    ["arbitre"] {
         glob = List(
             ".github/workflows/*.yml",
             ".github/workflows/*.yaml",
@@ -25,11 +25,11 @@ local linters = new Mapping<String, Step> {
         )
         batch = true
         check = new CommandSpec {
-            command = "jactionlint {{ files }}"
+            command = "arbitre {{ files }}"
             effect = "read"
         }
         fix = new CommandSpec {
-            command = "jactionlint --fix {{ files }}"
+            command = "arbitre --fix {{ files }}"
             effect = "write"
         }
     }

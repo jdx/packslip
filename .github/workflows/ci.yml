@@ -54,7 +54,7 @@ jobs:
       - run: hk check --all
         env:
           # online checks (vulnerable, impostor and stale action refs) run in CI only
-          JACTIONLINT_ONLINE: 1
+          ARBITRE_ONLINE: 1
           GITHUB_TOKEN: ${{ github.token }}
       - name: Test the packslip.sh Worker
         run: node --test cloudflare/installer/worker.test.mjs

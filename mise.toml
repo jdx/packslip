@@ -7,7 +7,7 @@ mr-boxington = { version = "latest", minimum_release_age = "0s" }
 communique = { version = "latest", minimum_release_age = "0s" }
 hk = { version = "latest", minimum_release_age = "0s" }
 hugo = "0.172.0"
-jactionlint = "latest"
+arbitre = "latest"
 shellcheck = "0.12.0"
 usage = { version = "latest", minimum_release_age = "0s" }
 
