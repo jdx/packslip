@@ -108,45 +108,45 @@ url = "https://github.com/jdx/hk/releases/download/v2.17.0/hk-x86_64-pc-windows-
 signer = "sigstore-oidc:https://github.com/jdx/hk/.github/workflows/release.yml"
 
 [[tools.hugo]]
-version = "0.172.0"
+version = "0.172.1"
 backend = "aqua:gohugoio/hugo"
-specifiers = ["0.172.0"]
+specifiers = ["0.172.1"]
 
 [tools.hugo."platforms.linux-arm64"]
-checksum = "sha256:df53a369510ea651555eb07f3146783015839ef5135b03ab8dff0f1a6d4285bf"
+checksum = "sha256:ac7b3ee7428ac10ad8361d1b4799885808c407e0090fb315fd01023bfe20ad29"
 checksum_source = "mise-versions"
-url = "https://github.com/gohugoio/hugo/releases/download/v0.172.0/hugo_0.172.0_linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/851544325"
+url = "https://github.com/gohugoio/hugo/releases/download/v0.172.1/hugo_0.172.1_linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/866325118"
 
 [tools.hugo."platforms.linux-arm64-musl"]
-checksum = "sha256:df53a369510ea651555eb07f3146783015839ef5135b03ab8dff0f1a6d4285bf"
+checksum = "sha256:ac7b3ee7428ac10ad8361d1b4799885808c407e0090fb315fd01023bfe20ad29"
 checksum_source = "mise-versions"
-url = "https://github.com/gohugoio/hugo/releases/download/v0.172.0/hugo_0.172.0_linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/851544325"
+url = "https://github.com/gohugoio/hugo/releases/download/v0.172.1/hugo_0.172.1_linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/866325118"
 
 [tools.hugo."platforms.linux-x64"]
-checksum = "sha256:6c945801f805c730c37dfc6ab98a06f98bd75f105bb5f9d8ce8ad4c1b7f15034"
+checksum = "sha256:13d36715c8ec7a9996fa7a7e37cc16e21d7199f044aabb4a8a3cc139d860f37f"
 checksum_source = "mise-versions"
-url = "https://github.com/gohugoio/hugo/releases/download/v0.172.0/hugo_0.172.0_linux-amd64.tar.gz"
-url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/851544334"
+url = "https://github.com/gohugoio/hugo/releases/download/v0.172.1/hugo_0.172.1_linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/866325117"
 
 [tools.hugo."platforms.linux-x64-musl"]
-checksum = "sha256:6c945801f805c730c37dfc6ab98a06f98bd75f105bb5f9d8ce8ad4c1b7f15034"
+checksum = "sha256:13d36715c8ec7a9996fa7a7e37cc16e21d7199f044aabb4a8a3cc139d860f37f"
 checksum_source = "mise-versions"
-url = "https://github.com/gohugoio/hugo/releases/download/v0.172.0/hugo_0.172.0_linux-amd64.tar.gz"
-url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/851544334"
+url = "https://github.com/gohugoio/hugo/releases/download/v0.172.1/hugo_0.172.1_linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/866325117"
 
 [tools.hugo."platforms.macos-arm64"]
-checksum = "sha256:1585ddf37e35cbb3e35e9097cba7a34f568b872566ec0ab3147e55deb469ca40"
+checksum = "sha256:58ff71b740d8ae13c20c20e7626268c3d8c5bcd90fa6bd77efbdef7df2e31e1c"
 checksum_source = "mise-versions"
-url = "https://github.com/gohugoio/hugo/releases/download/v0.172.0/hugo_0.172.0_darwin-universal.pkg"
-url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/851544529"
+url = "https://github.com/gohugoio/hugo/releases/download/v0.172.1/hugo_0.172.1_darwin-universal.pkg"
+url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/866325364"
 
 [tools.hugo."platforms.windows-x64"]
-checksum = "sha256:60f32e9d837b3c606e52900f86ecdecae074f7c8e4a391eccd3b700b8f630155"
+checksum = "sha256:1e2bb51f560fe3ad1a59ca562623955fb0d1cde24da0840f3a350f465bc4642e"
 checksum_source = "mise-versions"
-url = "https://github.com/gohugoio/hugo/releases/download/v0.172.0/hugo_0.172.0_windows-amd64.zip"
-url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/851544545"
+url = "https://github.com/gohugoio/hugo/releases/download/v0.172.1/hugo_0.172.1_windows-amd64.zip"
+url_api = "https://api.github.com/repos/gohugoio/hugo/releases/assets/866325382"
 
 [[tools.mr-boxington]]
 version = "2.2.0"
