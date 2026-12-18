@@ -39,7 +39,7 @@ workflows:
         - 'jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca'
         - 'release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b'
         - 'rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9'
-        - 'taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457'
+        - 'taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579'
     '.github/workflows/release.yml':
         - 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8'
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -150,8 +150,8 @@ dependencies:
         commit: 'sha1-43dc658ea8a4fa76c68a84c0acd17c34169b6e2a'
         owner_id: 43724913
         repo_id: 442947557
-    'taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457':
-        ref: 'v2.90.19'
-        commit: 'sha1-b1bff72f9b577aab3eca17ec2d85fb5926c2c457'
+    'taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579':
+        ref: 'v2.91.0'
+        commit: 'sha1-6b1983e84476c97f6b18dcdbcd440e2c7b9cb579'
         owner_id: 43724913
         repo_id: 442947557
