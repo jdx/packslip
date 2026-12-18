@@ -92,7 +92,7 @@ jobs:
           name: distro-source
           path: source
       - run: sudo apt-get update && sudo apt-get install -y devscripts dput
-      - uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7
+      - uses: crazy-max/ghaction-import-gpg@a5df6135843fedd691afbe38f541d68ee155b7fb # v7
         with:
           gpg_private_key: ${{ secrets.PACKSLIP_GPG_KEY }}
       - name: Check out the publishing workflow's guard
