@@ -15,23 +15,13 @@ local linters = new Mapping<String, Step> {
     }
     ["shellcheck"] = Builtins.shellcheck
     // lints GitHub Actions workflows (jdx/arbitre, a maintained actionlint fork)
-    ["arbitre"] {
+    ["arbitre"] = (Builtins.arbitre) {
         glob = List(
-            ".github/workflows/*.yml",
-            ".github/workflows/*.yaml",
+            ".github/workflows/*.y*ml",
             ".github/actions/**/action.y*ml",
-            "action.y*ml",
-            ".github/dependabot.y*ml"
+            ".github/dependabot.y*ml",
+            "action.y*ml"
         )
-        batch = true
-        check = new CommandSpec {
-            command = "arbitre {{ files }}"
-            effect = "read"
-        }
-        fix = new CommandSpec {
-            command = "arbitre --fix {{ files }}"
-            effect = "write"
-        }
     }
 }
 
