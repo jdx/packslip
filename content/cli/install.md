@@ -40,7 +40,7 @@ The command runs no downloaded code, installs no dependencies, and edits no shel
   Trust state stays in the scope.
 - **`--bin-dir <BIN_DIR>`** — Export commands into this absolute directory instead of the scope's
 
-  Trust state stays in the scope.
+  Trust state stays in the scope. Commands an earlier install of this project exported elsewhere are removed, each named in a warning.
 - **`--variant <VARIANT>`** — Select the artifact the publisher marks with this variant name
 - **`--pin <PIN>`** — Require this signer fingerprint (ps1_...), as `packslip pin` prints it (repeatable)
 

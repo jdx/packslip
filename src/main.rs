@@ -174,7 +174,8 @@ struct Install {
     install_dir: Option<PathBuf>,
     /// Export commands into this absolute directory instead of the scope's
     ///
-    /// Trust state stays in the scope.
+    /// Trust state stays in the scope. Commands an earlier install of this
+    /// project exported elsewhere are removed, each named in a warning.
     #[usage(long, value_hint = usage_rs::ValueHint::DirPath)]
     bin_dir: Option<PathBuf>,
     /// Select the artifact the publisher marks with this variant name
