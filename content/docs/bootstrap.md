@@ -297,6 +297,13 @@ command directory; neither moves trust state. On Unix, an exported command
 is a symlink into the tree. On Windows, it is a small native executable that
 starts the command in the tree, so it needs no Developer Mode.
 
+A scope records one installation of each project, so installing the project
+again with another `--bin-dir` moves its commands: the earlier ones are
+removed, without `--force`, and each is named in a
+`removed previous command` warning. A command that was changed since
+packslip exported it is left alone. Another `--bin-dir` or `--install-dir`
+therefore does not make a second, independent copy.
+
 ## Remove a tool
 
 Delete each command a `Command` line named and the tree the `Installed` line

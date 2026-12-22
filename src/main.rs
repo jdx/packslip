@@ -174,7 +174,9 @@ struct Install {
     install_dir: Option<PathBuf>,
     /// Export commands into this absolute directory instead of the scope's
     ///
-    /// Trust state stays in the scope.
+    /// Trust state stays in the scope. Commands an earlier install of this
+    /// project exported elsewhere are removed, each named in a warning,
+    /// unless they changed since, in which case they are left in place.
     #[usage(long, value_hint = usage_rs::ValueHint::DirPath)]
     bin_dir: Option<PathBuf>,
     /// Select the artifact the publisher marks with this variant name
@@ -307,12 +309,27 @@ fn print_install_report(
         writeln!(out, "Signer fingerprint: {fingerprint}")?;
     }
     for warning in report.warnings {
-        writeln!(err, "warning: {warning}")?;
+        writeln!(err, "warning: {}", printable(&warning))?;
     }
     for path in report.receipt.exports.keys() {
-        writeln!(out, "Command: {}", path.display())?;
+        writeln!(out, "Command: {}", printable(&path.to_string_lossy()))?;
     }
     Ok(())
+}
+
+/// Escape control characters: command names are the publisher's text and
+/// must not drive the terminal.
+#[cfg(feature = "install-cli")]
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// Generate a self-contained shell completion script
@@ -2968,6 +2985,15 @@ mod install_tests {
             String::from_utf8(out).unwrap(),
             String::from_utf8(err).unwrap(),
         )
+    }
+
+    #[test]
+    fn install_output_escapes_control_characters() {
+        assert_eq!(
+            super::printable("/bin/a\u{1b}[2J\nb"),
+            "/bin/a\\u{1b}[2J\\nb"
+        );
+        assert_eq!(super::printable(r"C:\bin\hk.exe"), r"C:\bin\hk.exe");
     }
 
     #[test]

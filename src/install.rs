@@ -677,6 +677,14 @@ async fn install_in(
                 crate::Fingerprint::of(release.record.issuer.as_deref()?, &r.repository_id)
             })
             .map(|p| p.to_string());
+        // The commit removes previous exports it does not replace, even from
+        // another command directory, so note which exist to report them.
+        let exported: Vec<PathBuf> = session
+            .receipt(&key)?
+            .into_iter()
+            .flat_map(|r| r.exports.into_keys())
+            .filter(|path| std::fs::symlink_metadata(path).is_ok())
+            .collect();
         let receipt = session.commit(
             extracted,
             &key,
@@ -687,6 +695,14 @@ async fn install_in(
         )?;
         let mut warnings = notes;
         warnings.extend(report.warnings);
+        for path in exported {
+            if !receipt.exports.contains_key(&path)
+                && std::fs::symlink_metadata(&path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                warnings.push(format!("removed previous command {}", path.display()));
+            }
+        }
         for resource in crate::select_resources(&release.statement, &artifact) {
             warnings.push(format!("resource {} is retained in the release metadata; bootstrap installs only declared commands", resource.kind));
         }
@@ -1523,6 +1539,8 @@ mod tests {
         let report = f.run(request).unwrap();
         assert!(!command.exists());
         assert!(report.receipt.exports.keys().all(|p| p.exists()));
+        let removed = format!("removed previous command {}", command.display());
+        assert!(report.warnings.contains(&removed), "{:?}", report.warnings);
         f.publish(6, false);
         let mut request = f.request(false);
         request.force = true;
