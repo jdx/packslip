@@ -287,7 +287,7 @@ Trust state stays in the scope.
         long_help #"""
 Export commands into this absolute directory instead of the scope's
 
-Trust state stays in the scope. Commands an earlier install of this project exported elsewhere are removed, each named in a warning, unless they changed since, in which case they are left in place.
+Trust state stays in the scope. Commands an earlier install of this project in the same scope exported elsewhere are removed, each named in a warning, unless they changed since, in which case they are left in place.
 """#
         arg <BIN_DIR>
     }

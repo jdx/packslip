@@ -175,8 +175,9 @@ struct Install {
     /// Export commands into this absolute directory instead of the scope's
     ///
     /// Trust state stays in the scope. Commands an earlier install of this
-    /// project exported elsewhere are removed, each named in a warning,
-    /// unless they changed since, in which case they are left in place.
+    /// project in the same scope exported elsewhere are removed, each named
+    /// in a warning, unless they changed since, in which case they are left
+    /// in place.
     #[usage(long, value_hint = usage_rs::ValueHint::DirPath)]
     bin_dir: Option<PathBuf>,
     /// Select the artifact the publisher marks with this variant name
@@ -317,19 +318,16 @@ fn print_install_report(
     Ok(())
 }
 
-/// Escape control characters: command names are the publisher's text and
-/// must not drive the terminal.
+/// Quote and escape a line that holds control characters: command names
+/// are the publisher's text and must not drive the terminal. The quotes keep
+/// an escaped path distinct from one that spells the same escape.
 #[cfg(feature = "install-cli")]
 fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
+    if text.chars().any(char::is_control) {
+        format!("{text:?}")
+    } else {
+        text.to_owned()
+    }
 }
 
 /// Generate a self-contained shell completion script
@@ -2991,8 +2989,9 @@ mod install_tests {
     fn install_output_escapes_control_characters() {
         assert_eq!(
             super::printable("/bin/a\u{1b}[2J\nb"),
-            "/bin/a\\u{1b}[2J\\nb"
+            r#""/bin/a\u{1b}[2J\nb""#
         );
+        assert_eq!(super::printable(r"/bin/a\nb"), r"/bin/a\nb");
         assert_eq!(super::printable(r"C:\bin\hk.exe"), r"C:\bin\hk.exe");
     }
 
