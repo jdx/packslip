@@ -19,6 +19,9 @@ the relevant manifest or release layout, and what happened. Reports
 found by reading the source or by having an agent search the code will
 be closed.
 
+Comment on someone else's report only if you hit it too and have
+something new. Otherwise, 👍 it.
+
 ## Set up the repository
 
 You need:
