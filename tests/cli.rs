@@ -2748,3 +2748,138 @@ fn signing_config_must_list_a_rekor_v1_log() {
     assert_ne!(code, 0);
     assert!(err.contains("conflicts with --no-log"), "{err}");
 }
+
+/// Run git in `dir` without the user's configuration.
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", dir.join("no-such-config"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn create_signs_the_digests_of_a_repository_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::write(d.join("tool-linux-x64"), b"tool").unwrap();
+    let (code, _, err) = packslip(d, &["keygen", "-o", "k.key"]);
+    assert_eq!(code, 0, "{err}");
+    let create = |commit: &str, skill: &str| {
+        packslip(
+            d,
+            &[
+                "create",
+                "--project",
+                "tool.example.com",
+                "--version",
+                "1.0.0",
+                "--key",
+                "k.key",
+                "--no-log",
+                "--out",
+                "dist",
+                "--source-repo",
+                "https://github.com/example/tool",
+                "--commit",
+                commit,
+                "--resource",
+                skill,
+                "tool-linux-x64",
+            ],
+        )
+    };
+    let resource = || {
+        let (code, out, err) = packslip(d, &["show", "dist/packslip.sigstore.json"]);
+        assert_eq!(code, 0, "{err}");
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+        doc["predicate"]["resources"][0].clone()
+    };
+
+    // With no clone at hand the packslip is as it was before `files`.
+    let missing = "0123456789abcdef0123456789abcdef01234567";
+    let (code, _, err) = create(missing, "skill/tool=repo:skills/tool");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("without its files' digests"), "{err}");
+    assert_eq!(resource()["repo"], "skills/tool");
+    assert!(resource().get("files").is_none());
+
+    let skill = d.join("skills/tool");
+    std::fs::create_dir_all(skill.join("references")).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "# tool\n").unwrap();
+    std::fs::write(skill.join("references/a.md"), "a\n").unwrap();
+    git(d, &["init", "-q"]);
+    git(d, &["add", "skills"]);
+    // A symbolic link, put in the index so the test runs on Windows too.
+    let target = git(d, &["hash-object", "-w", "skills/tool/SKILL.md"]);
+    git(
+        d,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("120000,{target},skills/tool/link.md"),
+        ],
+    );
+    git(d, &["commit", "-qm", "skill"]);
+    let commit = git(d, &["rev-parse", "HEAD"]);
+    // Neither an edit nor a line-ending conversion of the checkout counts.
+    std::fs::write(skill.join("SKILL.md"), "# tool\r\n").unwrap();
+    std::fs::write(skill.join("untracked.md"), "x").unwrap();
+
+    let (code, _, err) = create(&commit, "skill/tool=repo:skills/tool");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("leaves out link.md"), "{err}");
+    let digest = |text: &str| {
+        packslip::ResourceFile::new("", text.as_bytes())
+            .digest
+            .sha256
+    };
+    assert_eq!(
+        resource()["files"],
+        serde_json::json!([
+            { "path": "SKILL.md", "digest": { "sha256": digest("# tool\n") } },
+            { "path": "references/a.md", "digest": { "sha256": digest("a\n") } },
+        ])
+    );
+    let (code, _, err) = packslip(
+        d,
+        &[
+            "verify",
+            "dist/packslip.sigstore.json",
+            "--pubkey",
+            "k.pub",
+            "--allow-unlogged",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+
+    // The entry stays when the commit has no such skill: it may be one of
+    // several alternatives.
+    for (path, why) in [
+        ("skills/other", "has no directory"),
+        ("skills/tool/references", "holds no SKILL.md"),
+        ("skills/tool/SKILL.md", "has no directory"),
+    ] {
+        let (code, _, err) = create(&commit, &format!("skill/tool=repo:{path}"));
+        assert_eq!(code, 0, "{path}: {err}");
+        assert!(err.contains(why), "{path}: {err}");
+        assert!(resource().get("files").is_none(), "{path}");
+    }
+}

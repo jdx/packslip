@@ -76,7 +76,7 @@ impl<'de, P: Deserialize<'de>> Deserialize<'de> for Envelope<P> {
 /// `requires` and `"identity": ["sigstore-oidc", ...]` as an identity.
 /// The schemas type these fields as objects and no producer writes
 /// anything else, so every struct-typed field reads through here.
-mod object {
+pub(crate) mod object {
     use serde::de::{Deserialize, Deserializer, Visitor};
 
     /// Hands a struct's visitor to `deserialize_map`, which takes only an
@@ -119,7 +119,7 @@ mod object {
         }
     }
 
-    pub(super) fn one<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+    pub(crate) fn one<'de, D, T>(deserializer: D) -> Result<T, D::Error>
     where
         D: Deserializer<'de>,
         T: Deserialize<'de>,
@@ -135,7 +135,7 @@ mod object {
         Ok(Option::<Object<T>>::deserialize(deserializer)?.map(|o| o.0))
     }
 
-    pub(super) fn list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+    pub(crate) fn list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
     where
         D: Deserializer<'de>,
         T: Deserialize<'de>,
@@ -278,6 +278,10 @@ pub struct Predicate {
         default,
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "object::list"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Vec<crate::resource_files::ListedResource>")
     )]
     pub resources: Vec<Resource>,
     #[serde(deserialize_with = "identity")]
@@ -1510,7 +1514,7 @@ fn lowercase_hex(s: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn check_digest(name: &str, digest: &Digest) -> Result<(), InvalidDocument> {
+pub(crate) fn check_digest(name: &str, digest: &Digest) -> Result<(), InvalidDocument> {
     if !lowercase_hex(&digest.sha256, 64) {
         return Err(InvalidDocument::Sha256(name.to_string()));
     }

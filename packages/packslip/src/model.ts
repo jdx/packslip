@@ -83,9 +83,16 @@ export interface Resource {
   asset: string | undefined;
   url: string | undefined;
   repo: string | undefined;
+  /** Every file of a skill directory in the source repository, when the entry lists them. */
+  files: ResourceFile[] | undefined;
   exec: string[];
   env: Record<string, string>;
   extensions: Extensions;
+}
+export interface ResourceFile {
+  /** Path inside the skill directory, with `/` separators. */
+  path: string;
+  digest: Digest;
 }
 export type Scheme = 'sigstore-oidc' | 'sigstore-key';
 export interface Identity {
@@ -244,13 +251,13 @@ function stringAt(value: unknown, path: string): string {
   return value;
 }
 
+function readDigest(fields: Fields): Digest {
+  return { sha256: fields.string('sha256'), sha512: fields.optionalString('sha512') };
+}
+
 function readSubject(value: unknown, path: string): Subject {
   const fields = new Fields(value, path);
-  const digest = fields.object('digest');
-  return {
-    name: fields.string('name'),
-    digest: { sha256: digest.string('sha256'), sha512: digest.optionalString('sha512') },
-  };
+  return { name: fields.string('name'), digest: readDigest(fields.object('digest')) };
 }
 
 // A string names the executable at that path under its own file name; an
@@ -297,6 +304,11 @@ function readArtifact(value: unknown, path: string): Artifact {
   };
 }
 
+function readResourceFile(value: unknown, path: string): ResourceFile {
+  const fields = new Fields(value, path);
+  return { path: fields.string('path'), digest: readDigest(fields.object('digest')) };
+}
+
 function readResource(value: unknown, path: string): Resource {
   const fields = new Fields(value, path);
   return {
@@ -314,6 +326,7 @@ function readResource(value: unknown, path: string): Resource {
     asset: fields.optionalString('asset'),
     url: fields.optionalString('url'),
     repo: fields.optionalString('repo'),
+    files: fields.get('files') === undefined ? undefined : fields.list('files', readResourceFile),
     exec: fields.strings('exec'),
     env: fields.stringMap('env'),
     extensions: fields.map('extensions'),
@@ -400,12 +413,7 @@ export function validateStatement(s: Statement): void {
   for (const subject of s.subject) {
     if (subjects.has(subject.name)) throw new StatementError(`subject ${q(subject.name)} appears more than once`);
     subjects.add(subject.name);
-    if (!SHA256.test(subject.digest.sha256)) {
-      throw new StatementError(`sha256 for ${q(subject.name)} must be 64 lowercase hex characters`);
-    }
-    if (subject.digest.sha512 !== undefined && !SHA512.test(subject.digest.sha512)) {
-      throw new StatementError(`sha512 for ${q(subject.name)} must be 128 lowercase hex characters`);
-    }
+    checkDigest(subject.name, subject.digest);
   }
 
   const p = s.predicate;
@@ -613,6 +621,7 @@ function validateResource(
   if (r.url !== undefined && source !== 'asset') {
     throw new StatementError(`resource ${name} has a url but its source is not an asset`);
   }
+  if (r.files !== undefined) checkFiles(name, r, source, r.files);
   if (r.kind === 'completion' || r.kind === 'man') {
     if (r.bin !== undefined && !isBin(r.bin)) {
       throw new StatementError(`resource ${name} is for ${q(r.bin)}, which is not a bin name of any artifact`);
@@ -659,6 +668,33 @@ function validateResource(
       break;
   }
   return asset;
+}
+
+function checkDigest(name: string, digest: Digest): void {
+  if (!SHA256.test(digest.sha256)) {
+    throw new StatementError(`sha256 for ${q(name)} must be 64 lowercase hex characters`);
+  }
+  if (digest.sha512 !== undefined && !SHA512.test(digest.sha512)) {
+    throw new StatementError(`sha512 for ${q(name)} must be 128 lowercase hex characters`);
+  }
+}
+
+function checkFiles(name: string, r: Resource, source: ResourceSource, files: ResourceFile[]): void {
+  if (r.kind !== 'skill' || source !== 'repo') {
+    throw new StatementError(`resource ${name} lists files, but only a skill with a repo source may`);
+  }
+  const paths = new Set<string>();
+  for (const file of files) {
+    if (!validFilePath(file.path)) {
+      throw new StatementError(
+        `resource ${name} lists ${q(file.path)}, which is not a relative path of plain names separated by /`,
+      );
+    }
+    if (paths.has(file.path)) throw new StatementError(`resource ${name} lists ${q(file.path)} twice`);
+    paths.add(file.path);
+    checkDigest(file.path, file.digest);
+  }
+  if (!paths.has('SKILL.md')) throw new StatementError(`resource ${name} lists files, but SKILL.md is not one of them`);
 }
 
 // Extension keys name who defines them, so an empty one is a mistake.
@@ -750,6 +786,10 @@ function validTimestamp(value: string): boolean {
 }
 
 /** A path inside an archive or a repository: relative, with no empty or `..` segments. */
+function validFilePath(path: string): boolean {
+  return !/[\\\0]/.test(path) && path.split('/').every((segment) => !['', '.', '..'].includes(segment));
+}
+
 function validRelativePath(path: string): boolean {
   return path !== '' && !path.startsWith('/') && path.split('/').every((segment) => segment !== '' && segment !== '..');
 }

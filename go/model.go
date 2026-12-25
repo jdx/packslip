@@ -139,23 +139,32 @@ func (b *RequiredBin) UnmarshalJSON(v []byte) error {
 }
 
 type Resource struct {
-	Kind       string                     `json:"kind"`
-	Artifact   string                     `json:"artifact,omitempty"`
-	OS         string                     `json:"os,omitempty"`
-	Arch       string                     `json:"arch,omitempty"`
-	Libc       string                     `json:"libc,omitempty"`
-	Shell      string                     `json:"shell,omitempty"`
-	Shells     []string                   `json:"shells,omitempty"`
-	Name       string                     `json:"name,omitempty"`
-	Bin        string                     `json:"bin,omitempty"`
-	Format     string                     `json:"format,omitempty"`
-	Archive    string                     `json:"archive,omitempty"`
-	Asset      string                     `json:"asset,omitempty"`
-	URL        string                     `json:"url,omitempty"`
-	Repo       string                     `json:"repo,omitempty"`
-	Exec       []string                   `json:"exec,omitempty"`
-	Env        map[string]string          `json:"env,omitempty"`
+	Kind     string            `json:"kind"`
+	Artifact string            `json:"artifact,omitempty"`
+	OS       string            `json:"os,omitempty"`
+	Arch     string            `json:"arch,omitempty"`
+	Libc     string            `json:"libc,omitempty"`
+	Shell    string            `json:"shell,omitempty"`
+	Shells   []string          `json:"shells,omitempty"`
+	Name     string            `json:"name,omitempty"`
+	Bin      string            `json:"bin,omitempty"`
+	Format   string            `json:"format,omitempty"`
+	Archive  string            `json:"archive,omitempty"`
+	Asset    string            `json:"asset,omitempty"`
+	URL      string            `json:"url,omitempty"`
+	Repo     string            `json:"repo,omitempty"`
+	Exec     []string          `json:"exec,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	// Files lists every file of a skill directory in the source repository,
+	// with its digest. Nil means the entry does not list them.
+	Files      []ResourceFile             `json:"files,omitempty"`
 	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
+}
+
+// ResourceFile is one file of a skill directory in the source repository.
+type ResourceFile struct {
+	Path   string `json:"path"`
+	Digest Digest `json:"digest"`
 }
 type Identity struct {
 	Scheme      string `json:"scheme"`
@@ -204,7 +213,7 @@ func (s Statement) Validate() error {
 		if _, ok := subjects[x.Name]; ok {
 			return fmt.Errorf("packslip: duplicate subject %q", x.Name)
 		}
-		if !sha256Hex.MatchString(x.Digest.SHA256) || x.Digest.SHA512 != "" && !sha512Hex.MatchString(x.Digest.SHA512) {
+		if !validDigest(x.Digest) {
 			return fmt.Errorf("packslip: invalid digest for %q", x.Name)
 		}
 		subjects[x.Name] = x.Digest
@@ -340,6 +349,11 @@ func validateResource(r Resource, arts map[string]Artifact, subjects map[string]
 			return errors.New("repo source needs valid path and source.commit")
 		}
 	}
+	if r.Files != nil {
+		if err := validateResourceFiles(r); err != nil {
+			return err
+		}
+	}
 	if len(r.Exec) > 0 && !bins[commandName(r.Exec[0])] {
 		return fmt.Errorf("exec program %q is not declared", r.Exec[0])
 	}
@@ -397,6 +411,25 @@ func validateResource(r Resource, arts map[string]Artifact, subjects map[string]
 	}
 	if r.Kind == "sbom" && (r.Format == "" || len(r.Exec) > 0) {
 		return errors.New("sbom needs format and static source")
+	}
+	return nil
+}
+func validateResourceFiles(r Resource) error {
+	if r.Kind != "skill" || r.Repo == "" {
+		return errors.New("files requires a skill with a repo source")
+	}
+	seen := map[string]bool{}
+	for _, f := range r.Files {
+		if !validFilePath(f.Path) || seen[f.Path] {
+			return fmt.Errorf("invalid or duplicate file path %q", f.Path)
+		}
+		seen[f.Path] = true
+		if !validDigest(f.Digest) {
+			return fmt.Errorf("invalid digest for file %q", f.Path)
+		}
+	}
+	if !seen["SKILL.md"] {
+		return errors.New("files must list SKILL.md")
 	}
 	return nil
 }
@@ -462,6 +495,20 @@ func validRelativePath(v string) bool {
 		}
 		return true
 	}()
+}
+func validFilePath(v string) bool {
+	if strings.ContainsAny(v, "\\\x00") {
+		return false
+	}
+	for _, x := range strings.Split(v, "/") {
+		if x == "" || x == "." || x == ".." {
+			return false
+		}
+	}
+	return true
+}
+func validDigest(d Digest) bool {
+	return sha256Hex.MatchString(d.SHA256) && (d.SHA512 == "" || sha512Hex.MatchString(d.SHA512))
 }
 func validLib(v string) bool { return v != "" && !strings.ContainsAny(v, "/\\ \t\r\n") }
 func validRequiredBin(v string) bool {

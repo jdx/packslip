@@ -8,6 +8,7 @@ use sigstore_trust_root::TrustedRoot;
 
 use crate::forge;
 use crate::model::{Artifact, InvalidDocument, ReleaseListStatement, Scheme, Statement};
+use crate::resource_files::ResourceFiles;
 use crate::sigstore::{self, Policy, SignedBy, Trust};
 
 /// How strict to be.
@@ -196,6 +197,7 @@ pub fn verify(
     let verified = sigstore::verify(bundle, trust, options.require_log, options.trusted_root)?;
     let statement: Statement = serde_json::from_slice(&verified.statement)?;
     statement.validate()?;
+    ResourceFiles::read(&verified.statement)?;
     let version = crate::model::parse_version(&statement.predicate.version)?;
     let (scheme, key_id, issuer) =
         check_declared(&statement.predicate.identity, &verified.signed_by)?;

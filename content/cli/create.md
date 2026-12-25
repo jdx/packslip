@@ -98,7 +98,7 @@ See https://packslip.dev/docs/describing-releases/ for release.toml and more exa
 ## Resources
 - **`--resource <RESOURCE>`** — Another file the release ships, such as a completion script, man page, or SBOM, as KIND[/QUALIFIER][@OS[/ARCH[/LIBC]]]=SOURCE:VALUE (repeatable)
 
-  SOURCE is archive (a path inside the artifact, from its root), asset (a separate release file, by local path), repo (a path in the source repository at --commit), or exec (a command whose stdout is the file; leading NAME=value words set its environment).
+  SOURCE is archive (a path inside the artifact, from its root), asset (a separate release file, by local path), repo (a path in the source repository at --commit; for a skill, run create in a git clone that holds that commit, so it can record each file's digest), or exec (a command whose stdout is the file; leading NAME=value words set its environment).
 
   Known kinds: completion/SHELL[/BIN] (completion/SHELL,SHELL[/BIN] with exec and a {shell} placeholder), man[/BIN], cli-spec/FORMAT[/BIN], skill/NAME, sbom/FORMAT, desktop, icon, app. Any other kind takes at most one qualifier, its name.
 

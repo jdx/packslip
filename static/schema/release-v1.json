@@ -389,6 +389,13 @@
           "description": "Vendor- or consumer-defined data about this resource. See\n[`Extensions`].",
           "type": "object"
         },
+        "files": {
+          "description": "For a `skill` with a `repo` source: every file of the skill\ndirectory at `source.commit`, with its digest.",
+          "items": {
+            "$ref": "#/$defs/ResourceFile"
+          },
+          "type": "array"
+        },
         "format": {
           "description": "For `cli-spec`: the spec format, of which `usage` is documented.\nFor `sbom`: `cyclonedx` or `spdx`.",
           "type": [
@@ -453,6 +460,24 @@
       },
       "required": [
         "kind"
+      ],
+      "type": "object"
+    },
+    "ResourceFile": {
+      "description": "One file of a skill directory in the source repository.",
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest",
+          "description": "The digest of the file's bytes as the commit stores them."
+        },
+        "path": {
+          "description": "The file's path inside the skill directory, with `/` separators.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "digest"
       ],
       "type": "object"
     },

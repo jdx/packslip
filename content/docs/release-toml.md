@@ -135,7 +135,7 @@ Each `[[resource]]` table needs a `kind` and exactly one source key:
 | `kind` | `KIND` | `completion`, `man`, `cli-spec`, `skill`, `sbom`, `desktop`, `icon`, `app`, or a kind of your own. Required. |
 | `archive` | `archive:PATH` | A path inside the artifact. |
 | `asset` | `asset:PATH` | A separate release file, by local path, digested into `subject` under its file name. |
-| `repo` | `repo:PATH` | A path in the source repository. |
+| `repo` | `repo:PATH` | A path in the source repository. For a skill, `create` adds its files' digests itself; see [Ship an agent skill](/docs/resources/#ship-an-agent-skill). |
 | `exec` | `exec:COMMAND` | A command whose standard output is the file, as a list such as `["mytool", "completion", "{shell}"]`. |
 | `env` | Leading `NAME=value` words in the `exec:` value | Environment variables for an `exec` command. |
 | `artifact` | None | Limits the entry to one artifact, by its exact file name. |

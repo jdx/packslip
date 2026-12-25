@@ -51,7 +51,10 @@ pub mod linkage;
 pub mod manifest;
 pub mod minisign;
 pub mod model;
+pub mod resource_files;
 pub mod sigstore;
+#[cfg(feature = "create")]
+pub mod source_files;
 #[cfg(feature = "trust-root")]
 pub mod trust_root;
 pub mod verify;
@@ -67,6 +70,7 @@ pub use model::{
     ResourceSource, Scheme, Selection, Source, Statement, Subject, command_name, github_list_path,
     list_url, select_artifact, select_resources, tag_version,
 };
+pub use resource_files::{ResourceFile, ResourceFiles};
 #[cfg(feature = "sign")]
 pub use sigstore::Signer;
 pub use sigstore::{Policy, Trust};

@@ -8,6 +8,7 @@ use crate::model::{
     PREDICATE_TYPE, Predicate, RELEASES_PREDICATE_TYPE, ReleaseList, ReleaseListStatement,
     ReleaseRef, RequiredBin, Requires, Resource, STATEMENT_TYPE, Source, Statement, Subject,
 };
+use crate::resource_files::ResourceFiles;
 
 /// What `create` needs.
 pub struct Request<'a> {
@@ -140,10 +141,37 @@ impl Created {
     ///
     /// [`Certified::identity`]: crate::sigstore::Certified::identity
     pub fn with_identity(mut self, identity: Identity) -> Result<Created, Error> {
+        let files = self.resource_files().map_err(|why| Error::NotAPackslip {
+            path: "the created statement".into(),
+            why: why.to_string(),
+        })?;
         self.statement.predicate.identity = identity;
         self.statement.validate()?;
-        self.document = self.statement.canonical_bytes();
+        self.document = files.write(&self.statement);
         Ok(self)
+    }
+
+    /// The same statement whose skills list these files, such as
+    /// [`source_files::skill_files`](crate::source_files::skill_files)
+    /// reads. `files` goes by position in `statement.predicate.resources`
+    /// and replaces any list given before.
+    pub fn with_resource_files(
+        mut self,
+        files: &ResourceFiles,
+    ) -> Result<Created, serde_json::Error> {
+        use serde::de::Error as _;
+        self.document = files.write(&self.statement);
+        if self.resource_files()? != *files {
+            return Err(serde_json::Error::custom(
+                "files are given for a resource that the statement does not have",
+            ));
+        }
+        Ok(self)
+    }
+
+    /// The files the document's resources list.
+    pub fn resource_files(&self) -> Result<ResourceFiles, serde_json::Error> {
+        ResourceFiles::read(&self.document)
     }
 }
 

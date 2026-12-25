@@ -977,6 +977,7 @@ Paths beginning with `artifacts[]` or `resources[]` are relative to
 | `resources[].asset` | string | one source | Name of a separate release file, listed in `subject` with its digest. |
 | `resources[].url` | string | optional | Download URL of the asset. Only with `asset`. |
 | `resources[].repo` | string | one source | Path in the source repository at `source.commit`, which is then required. |
+| `resources[].files[]` | array of object | optional | Every file of a skill directory: `{ path, digest }`. Only for a `skill` with a `repo` source. See [Skill files](#skill-files). |
 | `resources[].exec[]` | array of string | one source | An argv whose first element is a `bin` name and whose stdout is the file. See [Running an exec entry](#running-an-exec-entry). |
 | `resources[].env` | object of string | optional | Environment variables for the command, with `{shell}` substituted in values as in the argv. Only with `exec`. |
 | `resources[].shell` | string | conditional | Required for a static `completion`: the shell it completes. |
@@ -1024,7 +1025,7 @@ authenticates the content, as the Verification column shows.
 |---|---|---|
 | `archive` | A path inside the selected artifact, from its [true archive root](#executable-paths-and-command-names). Available only when the artifact contains paths. | Covered by the artifact's signed digest. |
 | `asset` | A separate release file, named in `subject`. The entry's `url` gives its download location. A skill directory can ship as its own archive this way. | Checked against the asset's signed digest in `subject`, just like an artifact. |
-| `repo` | A path in the source repository at `source.commit`. | Pinned by `source.commit`, which is required when any resource uses `repo`. |
+| `repo` | A path in the source repository at `source.commit`. | Pinned by `source.commit`, which is required when any resource uses `repo`. A skill's [`files`](#skill-files) also give each file's signed digest. |
 | `exec` | The stdout of an argv whose first element is a `bin` name. `env` supplies command-specific environment variables. | The consumer verifies the executable and controls when it runs. The generated output is not separately signed or verified. |
 
 An `exec` source is common for completions: cobra, clap, oclif, and usage
@@ -1176,6 +1177,43 @@ The source determines the layout:
 A consumer counts a skill as present only after `SKILL.md` is in place.
 A partially fetched directory does not satisfy the resource.
 
+##### Skill files
+
+A `skill` with a `repo` source may list the directory's files in `files`:
+
+```json
+{
+  "kind": "skill",
+  "name": "mytool",
+  "repo": "skills/mytool",
+  "files": [
+    { "path": "SKILL.md", "digest": { "sha256": "..." } },
+    { "path": "references/config.md", "digest": { "sha256": "..." } }
+  ]
+}
+```
+
+The list lets a consumer check a file wherever it came from, such as a
+mirror, without git. No other kind or source may have `files`. In each
+entry:
+
+- `path` is the file's path inside the skill directory. It must be
+  relative, with `/` separators, no backslash, and no empty, `.`, or `..`
+  segment. Each path must be unique.
+- `digest` has the same fields as a digest in `subject`. It covers the
+  bytes of the file's git blob at `source.commit`, so a checkout's
+  line-ending conversion or filters do not affect it. It does not cover
+  the file's mode.
+
+The list must be complete: it has every regular file in the directory
+and its subdirectories, and so always `SKILL.md`. It leaves out symbolic
+links and submodules.
+
+When `files` is present, a consumer must install only the listed files,
+and must check each one's digest first. It may get them from the source
+repository or from any other place. When `files` is absent,
+`source.commit` alone pins the content.
+
 #### Software bills of materials
 
 `sbom` supplies a software bill of materials. Its `format` is `cyclonedx`
@@ -1227,7 +1265,8 @@ may fetch the resource.
 A verification failure has a different consequence. The consumer must
 refuse the release when a resource's digest differs from `subject`. It
 must also refuse the release when a resource's repository content
-differs from `source.commit`. In either case it must not try another
+differs from `source.commit`, or a skill file's digest differs from
+[`files`](#skill-files). In any of these cases it must not try another
 source, just as it would not accept an artifact with the wrong digest.
 
 ### Running an exec entry
