@@ -145,6 +145,21 @@ impl Created {
             path: "the created statement".into(),
             why: why.to_string(),
         })?;
+        // The lists go by position, so resources edited since they were
+        // attached could take one another's.
+        if !files.is_empty() {
+            let written: Statement =
+                serde_json::from_slice(&self.document).map_err(|why| Error::NotAPackslip {
+                    path: "the created statement".into(),
+                    why: why.to_string(),
+                })?;
+            if written.predicate.resources != self.statement.predicate.resources {
+                return Err(Error::NotAPackslip {
+                    path: "the created statement".into(),
+                    why: "its resources changed after their files were listed".into(),
+                });
+            }
+        }
         self.statement.predicate.identity = identity;
         self.statement.validate()?;
         self.document = files.write(&self.statement);
@@ -1383,6 +1398,38 @@ mod tests {
         assert_eq!(swept.statement.predicate.artifacts.len(), 1);
         assert_eq!(swept.statement.subject.len(), 2);
         assert_eq!(swept.statement.subject[1].name, "tool-skill.tar.gz");
+
+        // Files are listed by position, so they stay with the resource they
+        // were given for through a new identity, and an edit in between is
+        // refused.
+        let skills = create(&Request {
+            artifacts: vec![ArtifactInput::new(&a)],
+            source: Some(Source {
+                repo: "https://github.com/example/tool".into(),
+                commit: Some("0123456789abcdef0123456789abcdef01234567".into()),
+                tag: None,
+            }),
+            resources: ["one", "two"]
+                .map(|name| Resource {
+                    name: Some(name.into()),
+                    repo: Some(format!("skills/{name}")),
+                    ..Resource::new("skill")
+                })
+                .to_vec(),
+            ..Request::new("tool.example.com", "1.0.0", key_identity(&key))
+        })
+        .unwrap();
+        let mut files = ResourceFiles::default();
+        files.insert(
+            1,
+            vec![crate::resource_files::ResourceFile::new("SKILL.md", b"two")],
+        );
+        let mut listed = skills.with_resource_files(&files).unwrap();
+        listed = listed.with_identity(key_identity(&key)).unwrap();
+        assert_eq!(listed.resource_files().unwrap(), files);
+        listed.statement.predicate.resources.swap(0, 1);
+        let err = listed.with_identity(key_identity(&key)).unwrap_err();
+        assert!(err.to_string().contains("resources changed"), "{err}");
 
         // Two different files sharing a name are refused, not collapsed.
         let elsewhere = dir.path().join("elsewhere");

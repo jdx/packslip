@@ -2843,6 +2843,18 @@ fn create_signs_the_digests_of_a_repository_skill() {
     std::fs::write(skill.join("SKILL.md"), "# tool\r\n").unwrap();
     std::fs::write(skill.join("untracked.md"), "x").unwrap();
 
+    // A branch with the name of an abbreviated hash does not stand in for it.
+    git(d, &["branch", &commit[..8], "HEAD~0"]);
+    git(d, &["commit", "-qm", "later", "--allow-empty"]);
+    git(d, &["branch", "-f", &commit[..8], "HEAD"]);
+    let (code, _, err) = create(&commit[..8], "skill/tool=repo:skills/tool");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("other than a commit hash"), "{err}");
+    git(d, &["branch", "-qD", &commit[..8]]);
+    let (code, _, err) = create(&commit[..8], "skill/tool=repo:skills/tool");
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(resource()["files"][0]["path"], "SKILL.md");
+
     let (code, _, err) = create(&commit, "skill/tool=repo:skills/tool");
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("leaves out link.md"), "{err}");

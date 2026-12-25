@@ -27,15 +27,16 @@ pub struct SkillFiles {
 }
 
 /// The files of the skill directory `dir` at `commit`, read from the git
-/// repository that `repository` is in. `commit` is a full commit hash, so
-/// a clone that holds it holds the released content whatever its remote is.
+/// repository that `repository` is in. `commit` is a commit hash, which may
+/// be abbreviated, so a clone that holds it holds the released content
+/// whatever its remote is.
 pub fn skill_files(repository: &Path, commit: &str, dir: &str) -> Result<SkillFiles, Error> {
-    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(Error(format!("{commit:?} is not a full commit hash")));
+    if commit.is_empty() || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error(format!("{commit:?} is not a commit hash")));
     }
-    git(
+    let found = git(
         repository,
-        &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+        &["rev-parse", "--verify", &format!("{commit}^{{commit}}")],
     )
     .map_err(|why| {
         Error(format!(
@@ -43,6 +44,15 @@ pub fn skill_files(repository: &Path, commit: &str, dir: &str) -> Result<SkillFi
             repository.display()
         ))
     })?;
+    let found = String::from_utf8_lossy(&found).trim().to_string();
+    // git takes a branch or tag of that name before an abbreviated hash.
+    if !found.starts_with(&commit.to_ascii_lowercase()) {
+        return Err(Error(format!(
+            "{commit:?} names something other than a commit hash in {}",
+            repository.display()
+        )));
+    }
+    let commit = found;
     // `.` segments mean nothing to a path in a tree, and git would read a
     // leading one as relative to the working directory.
     let dir = dir

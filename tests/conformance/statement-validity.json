@@ -2255,6 +2255,58 @@
       "reason": "The list is complete, and a skill directory holds SKILL.md."
     },
     {
+      "name": "a null skill file list",
+      "expect": "reject",
+      "statement": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "tool-linux-x64.tar.xz",
+            "digest": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        ],
+        "predicateType": "https://packslip.dev/release/v1",
+        "predicate": {
+          "project": "github.com/example/tool",
+          "version": "1.0.0",
+          "published_at": "2026-09-01T00:00:00Z",
+          "artifacts": [
+            {
+              "name": "tool-linux-x64.tar.xz",
+              "os": "linux",
+              "arch": "x86_64",
+              "libc": "gnu",
+              "size": 5,
+              "format": "tar.xz",
+              "bin": [
+                "tool"
+              ]
+            }
+          ],
+          "identity": {
+            "scheme": "sigstore-oidc",
+            "key_id": "https://github.com/example/tool/.github/workflows/release.yml@refs/tags/v1.0.0",
+            "issuer": "https://token.actions.githubusercontent.com"
+          },
+          "source": {
+            "repo": "https://github.com/example/tool",
+            "commit": "0123456789abcdef0123456789abcdef01234567"
+          },
+          "resources": [
+            {
+              "kind": "skill",
+              "name": "tool",
+              "repo": "skills/tool",
+              "files": null
+            }
+          ]
+        }
+      },
+      "reason": "files is an array wherever it is present; null is not an absent list."
+    },
+    {
       "name": "a skill file list that names a path twice",
       "expect": "reject",
       "statement": {
@@ -2689,6 +2741,66 @@
         }
       },
       "reason": "Only a skill with a repo source has files."
+    },
+    {
+      "name": "a skill file with an empty sha512",
+      "expect": "reject",
+      "statement": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "tool-linux-x64.tar.xz",
+            "digest": {
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          }
+        ],
+        "predicateType": "https://packslip.dev/release/v1",
+        "predicate": {
+          "project": "github.com/example/tool",
+          "version": "1.0.0",
+          "published_at": "2026-09-01T00:00:00Z",
+          "artifacts": [
+            {
+              "name": "tool-linux-x64.tar.xz",
+              "os": "linux",
+              "arch": "x86_64",
+              "libc": "gnu",
+              "size": 5,
+              "format": "tar.xz",
+              "bin": [
+                "tool"
+              ]
+            }
+          ],
+          "identity": {
+            "scheme": "sigstore-oidc",
+            "key_id": "https://github.com/example/tool/.github/workflows/release.yml@refs/tags/v1.0.0",
+            "issuer": "https://token.actions.githubusercontent.com"
+          },
+          "source": {
+            "repo": "https://github.com/example/tool",
+            "commit": "0123456789abcdef0123456789abcdef01234567"
+          },
+          "resources": [
+            {
+              "kind": "skill",
+              "name": "tool",
+              "repo": "skills/tool",
+              "files": [
+                {
+                  "path": "SKILL.md",
+                  "digest": {
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "sha512": ""
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "reason": "A sha512 digest is optional, and 128 lowercase hex characters when present."
     }
   ]
 }
