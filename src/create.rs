@@ -145,18 +145,20 @@ impl Created {
             path: "the created statement".into(),
             why: why.to_string(),
         })?;
-        // The lists go by position, so resources edited since they were
-        // attached could take one another's.
+        // The lists go by position and hold the files of one commit, so they
+        // do not carry over to resources or a source edited since.
         if !files.is_empty() {
             let written: Statement =
                 serde_json::from_slice(&self.document).map_err(|why| Error::NotAPackslip {
                     path: "the created statement".into(),
                     why: why.to_string(),
                 })?;
-            if written.predicate.resources != self.statement.predicate.resources {
+            if written.predicate.resources != self.statement.predicate.resources
+                || written.predicate.source != self.statement.predicate.source
+            {
                 return Err(Error::NotAPackslip {
                     path: "the created statement".into(),
-                    why: "its resources changed after their files were listed".into(),
+                    why: "its resources or source changed after their files were listed".into(),
                 });
             }
         }
@@ -1427,9 +1429,19 @@ mod tests {
         let mut listed = skills.with_resource_files(&files).unwrap();
         listed = listed.with_identity(key_identity(&key)).unwrap();
         assert_eq!(listed.resource_files().unwrap(), files);
-        listed.statement.predicate.resources.swap(0, 1);
-        let err = listed.with_identity(key_identity(&key)).unwrap_err();
-        assert!(err.to_string().contains("resources changed"), "{err}");
+        let edits: [fn(&mut Predicate); 2] = [
+            |p| p.resources.swap(0, 1),
+            |p| p.source.as_mut().unwrap().commit = Some("f".repeat(40)),
+        ];
+        for edit in edits {
+            let mut edited = Created {
+                document: listed.document.clone(),
+                statement: listed.statement.clone(),
+            };
+            edit(&mut edited.statement.predicate);
+            let err = edited.with_identity(key_identity(&key)).unwrap_err();
+            assert!(err.to_string().contains("source changed"), "{err}");
+        }
 
         // Two different files sharing a name are refused, not collapsed.
         let elsewhere = dir.path().join("elsewhere");
