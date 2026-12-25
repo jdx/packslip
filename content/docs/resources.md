@@ -205,6 +205,14 @@ For one SBOM per platform or per artifact, scope each entry, as in
 repository. At `source.commit`, that directory must contain `SKILL.md`
 and every file it links by relative path.
 
+Run `packslip create`, or the action, in a git clone that holds the
+release commit, as `actions/checkout` leaves one. It then signs the digest
+of every file in the directory, as committed, so consumers can check a
+copy from anywhere. If there is no such clone, or the directory holds no
+`SKILL.md` at that commit, `create` warns, and only the commit pins the
+files. Symbolic links and submodules in the directory are left out, with a
+warning.
+
 To ship the skill as a separate archive, use
 `skill/mytool=asset:dist/mytool-skill.tar.gz`. Put `SKILL.md` at the
 archive's root, or in one top-level directory that is the only entry at
@@ -320,8 +328,10 @@ installation and never falls through to another entry.
 `packslip create` checks that each entry is well formed, digests every
 asset, and confirms that `exec` commands and `BIN` qualifiers name release
 executables. It also finds each executable (`--bin`, or `bin` in
-release.toml) in the archives it can read. Neither `packslip create` nor
-`packslip verify` checks `archive` or `repo` paths or runs `exec` commands.
+release.toml) in the archives it can read, and warns when it cannot read a
+`repo` skill from a git clone. Neither `packslip create` nor
+`packslip verify` checks `archive` paths or other `repo` paths, or runs
+`exec` commands.
 
 **Warning:** A mistyped path is signed as written, and consumers then
 install without that resource. Before you publish:

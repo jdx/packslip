@@ -20,6 +20,7 @@ use packslip::forge::{self, Continuity, Expected, ForgePin, IdentityError};
 use packslip::model::{
     Artifact, Host, Selection, Statement, select_artifact, select_resources, tag_version,
 };
+use packslip::resource_files::ResourceFiles;
 use packslip::sigstore::{GITHUB_ISSUER, GITLAB_ISSUER, SourceRepository};
 
 fn vectors(name: &str) -> serde_json::Value {
@@ -131,14 +132,20 @@ fn statement_validity() {
         let expect = case["expect"].as_str().expect("expect");
         // A document a consumer cannot even parse into the schema is one
         // it refuses, so a deserialization failure is a rejection.
+        // `ResourceFiles` reads the part of it that `Statement` leaves out,
+        // as `verify` does.
         let outcome = serde_json::from_value::<Statement>(case["statement"].clone())
             .map_err(|e| e.to_string())
-            .and_then(|s| s.validate().map_err(|e| e.to_string()));
+            .and_then(|s| s.validate().map_err(|e| e.to_string()))
+            .and_then(|()| {
+                let payload = serde_json::to_vec(&case["statement"]).expect("a statement");
+                ResourceFiles::read(&payload).map_err(|e| e.to_string())
+            });
         match (expect, outcome) {
-            ("accept", Ok(())) => {}
+            ("accept", Ok(_)) => {}
             ("reject", Err(_)) => {}
             ("accept", Err(e)) => panic!("{name}: expected accept, was rejected: {e}"),
-            ("reject", Ok(())) => panic!("{name}: expected reject, was accepted"),
+            ("reject", Ok(_)) => panic!("{name}: expected reject, was accepted"),
             (other, _) => panic!("{name}: expect must be accept or reject, got {other:?}"),
         }
     }

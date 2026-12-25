@@ -13,14 +13,20 @@ use packslip::manifest::Manifest;
 use packslip::minisign::PublicKey;
 #[cfg(feature = "sign")]
 use packslip::minisign::{SecretKey, key_id_hex};
+#[cfg(feature = "schema")]
+use packslip::model::ReleaseListStatement;
+#[cfg(any(feature = "schema", all(feature = "create", feature = "manifest")))]
+use packslip::model::Statement;
 use packslip::model::{Attestor, RELEASES_PREDICATE_TYPE};
 #[cfg(all(feature = "create", feature = "manifest"))]
 use packslip::model::{Bin, Evidence, Extensions, RequiredBin, Resource, Source};
-#[cfg(feature = "schema")]
-use packslip::model::{ReleaseListStatement, Statement};
+#[cfg(all(feature = "create", feature = "manifest"))]
+use packslip::resource_files::ResourceFiles;
 #[cfg(all(feature = "create", feature = "manifest"))]
 use packslip::sigstore::Signer;
 use packslip::sigstore::{self, Policy, Trust};
+#[cfg(all(feature = "create", feature = "manifest"))]
+use packslip::source_files;
 use packslip::verify::Options;
 use usage_rs::RunWith;
 
@@ -816,8 +822,10 @@ struct Create {
     ///
     /// SOURCE is archive (a path inside the artifact, from its root), asset
     /// (a separate release file, by local path), repo (a path in the source
-    /// repository at --commit), or exec (a command whose stdout is the file;
-    /// leading NAME=value words set its environment).
+    /// repository at --commit; for a skill, run create in a git clone that
+    /// holds that commit, so it can record each file's digest), or exec (a
+    /// command whose stdout is the file; leading NAME=value words set its
+    /// environment).
     ///
     /// Known kinds: completion/SHELL[/BIN] (completion/SHELL,SHELL[/BIN]
     /// with exec and a {shell} placeholder), man[/BIN],
@@ -1380,6 +1388,8 @@ impl RunWith<BinInfo> for Create {
                 declared_identity(signer.identity(), self.no_pin_workflow)?,
             )
         })?;
+        let files = skill_files(&created.statement)?;
+        let created = created.with_resource_files(&files)?;
         // Fulcio decides a keyless signer's identity, so the statement
         // declares the one it certified, not the token claims' guess.
         let signer = signer.certify(&instance)?;
@@ -1416,6 +1426,46 @@ impl RunWith<BinInfo> for Create {
         }
         Ok(())
     }
+}
+
+/// The files of each `repo` skill, read from the git clone in the working
+/// directory. A skill that cannot be read from one is still listed, with a
+/// warning: the job may have no clone, and an entry may be an alternative
+/// for another whose directory this commit does not have.
+#[cfg(all(feature = "create", feature = "manifest"))]
+fn skill_files(statement: &Statement) -> Result<ResourceFiles> {
+    let mut all = ResourceFiles::default();
+    let commit = statement
+        .predicate
+        .source
+        .as_ref()
+        .and_then(|source| source.commit.as_deref())
+        .unwrap_or_default();
+    for (index, resource) in statement.predicate.resources.iter().enumerate() {
+        let Some(dir) = resource
+            .repo
+            .as_deref()
+            .filter(|_| resource.kind == "skill")
+        else {
+            continue;
+        };
+        let label = resource.label();
+        match source_files::skill_files(Path::new("."), commit, dir) {
+            Ok(read) => {
+                if !read.skipped.is_empty() {
+                    eprintln!(
+                        "warning: resource {label:?} leaves out {}: a skill's files hold no symbolic links or submodules",
+                        read.skipped.join(", ")
+                    );
+                }
+                all.insert(index, read.files);
+            }
+            Err(err) => {
+                eprintln!("warning: resource {label:?} is signed without its files' digests: {err}")
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// An artifact argument: a path, optionally with `:os/arch[/libc]` or

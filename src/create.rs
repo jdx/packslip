@@ -8,6 +8,7 @@ use crate::model::{
     PREDICATE_TYPE, Predicate, RELEASES_PREDICATE_TYPE, ReleaseList, ReleaseListStatement,
     ReleaseRef, RequiredBin, Requires, Resource, STATEMENT_TYPE, Source, Statement, Subject,
 };
+use crate::resource_files::ResourceFiles;
 
 /// What `create` needs.
 pub struct Request<'a> {
@@ -140,10 +141,54 @@ impl Created {
     ///
     /// [`Certified::identity`]: crate::sigstore::Certified::identity
     pub fn with_identity(mut self, identity: Identity) -> Result<Created, Error> {
+        let files = self.resource_files().map_err(|why| Error::NotAPackslip {
+            path: "the created statement".into(),
+            why: why.to_string(),
+        })?;
+        // The lists go by position and hold the files of one commit, so they
+        // do not carry over to resources or a source edited since.
+        if !files.is_empty() {
+            let written: Statement =
+                serde_json::from_slice(&self.document).map_err(|why| Error::NotAPackslip {
+                    path: "the created statement".into(),
+                    why: why.to_string(),
+                })?;
+            if written.predicate.resources != self.statement.predicate.resources
+                || written.predicate.source != self.statement.predicate.source
+            {
+                return Err(Error::NotAPackslip {
+                    path: "the created statement".into(),
+                    why: "its resources or source changed after their files were listed".into(),
+                });
+            }
+        }
         self.statement.predicate.identity = identity;
         self.statement.validate()?;
-        self.document = self.statement.canonical_bytes();
+        self.document = files.write(&self.statement);
         Ok(self)
+    }
+
+    /// The same statement whose skills list these files, such as
+    /// [`source_files::skill_files`](crate::source_files::skill_files)
+    /// reads. `files` goes by position in `statement.predicate.resources`
+    /// and replaces any list given before.
+    pub fn with_resource_files(
+        mut self,
+        files: &ResourceFiles,
+    ) -> Result<Created, serde_json::Error> {
+        use serde::de::Error as _;
+        self.document = files.write(&self.statement);
+        if self.resource_files()? != *files {
+            return Err(serde_json::Error::custom(
+                "files are given for a resource that the statement does not have",
+            ));
+        }
+        Ok(self)
+    }
+
+    /// The files the document's resources list.
+    pub fn resource_files(&self) -> Result<ResourceFiles, serde_json::Error> {
+        ResourceFiles::read(&self.document)
     }
 }
 
@@ -1355,6 +1400,48 @@ mod tests {
         assert_eq!(swept.statement.predicate.artifacts.len(), 1);
         assert_eq!(swept.statement.subject.len(), 2);
         assert_eq!(swept.statement.subject[1].name, "tool-skill.tar.gz");
+
+        // Files are listed by position, so they stay with the resource they
+        // were given for through a new identity, and an edit in between is
+        // refused.
+        let skills = create(&Request {
+            artifacts: vec![ArtifactInput::new(&a)],
+            source: Some(Source {
+                repo: "https://github.com/example/tool".into(),
+                commit: Some("0123456789abcdef0123456789abcdef01234567".into()),
+                tag: None,
+            }),
+            resources: ["one", "two"]
+                .map(|name| Resource {
+                    name: Some(name.into()),
+                    repo: Some(format!("skills/{name}")),
+                    ..Resource::new("skill")
+                })
+                .to_vec(),
+            ..Request::new("tool.example.com", "1.0.0", key_identity(&key))
+        })
+        .unwrap();
+        let mut files = ResourceFiles::default();
+        files.insert(
+            1,
+            vec![crate::resource_files::ResourceFile::new("SKILL.md", b"two")],
+        );
+        let mut listed = skills.with_resource_files(&files).unwrap();
+        listed = listed.with_identity(key_identity(&key)).unwrap();
+        assert_eq!(listed.resource_files().unwrap(), files);
+        let edits: [fn(&mut Predicate); 2] = [
+            |p| p.resources.swap(0, 1),
+            |p| p.source.as_mut().unwrap().commit = Some("f".repeat(40)),
+        ];
+        for edit in edits {
+            let mut edited = Created {
+                document: listed.document.clone(),
+                statement: listed.statement.clone(),
+            };
+            edit(&mut edited.statement.predicate);
+            let err = edited.with_identity(key_identity(&key)).unwrap_err();
+            assert!(err.to_string().contains("source changed"), "{err}");
+        }
 
         // Two different files sharing a name are refused, not collapsed.
         let elsewhere = dir.path().join("elsewhere");

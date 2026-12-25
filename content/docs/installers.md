@@ -58,7 +58,9 @@ behind these steps, see [Use the Rust crate](/docs/rust/).
    against the same bundle and pin before you unpack it. With the CLI, use
    `packslip verify --artifact`; see
    [Check every file you use](/docs/verifying/#check-every-file-you-use).
-   Verify each resource asset you download the same way.
+   Verify each resource asset you download the same way. Check a
+   repository skill that lists its
+   [`files`](/release/v1/#skill-files) against their digests.
 
 Implementations in other languages can test their artifact and resource
 selection, tag parsing, statement validation, forge identity, and signer
@@ -208,7 +210,8 @@ host requirements, with APIs shaped for `packslip install`. Beyond the
    each from its strongest available source. Run vendor code only as
    [Running an exec entry](/release/v1/#running-an-exec-entry) permits.
    Ignore unknown kinds. Report a resource you cannot fetch and finish
-   without it; fail on a digest mismatch.
+   without it; fail on a digest mismatch. In Rust, `ResourceFiles` reads a
+   skill's `files` from the verified statement.
 
 ## Keep trust state between installs
 
