@@ -38,10 +38,10 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "sigstore": "^5.0.0"
+    "sigstore": "^5.0.3"
   },
   "devDependencies": {
-    "@types/node": "^26.0.0",
-    "typescript": "^7.0.0"
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
   }
 }
