@@ -10,6 +10,53 @@ hugo = "0.172.4"
 arbitre = { version = "latest", minimum_release_age = "0s" }
 shellcheck = "0.12.0"
 usage = { version = "latest", minimum_release_age = "0s" }
+# Updates .github/workflows/actions.lock along with the actions.
+gh-actions-lock = "latest"
+
+# Update pull requests, opened by .github/workflows/dependency-updates.yml.
+[upgrade_prs]
+minimum_release_age = "7d"
+
+[upgrade_prs.groups.tools]
+tools = ["*"]
+exclude_tools = ["communique"]
+bump = true
+automerge = true
+
+# Waits for review: see the comment on communique in [tools].
+[upgrade_prs.groups.communique]
+tools = ["communique"]
+
+[upgrade_prs.groups.cargo]
+cargo = ["*"]
+bump = true
+breaking = "separate"
+automerge = true
+
+[upgrade_prs.groups.npm]
+dir = "packages/packslip"
+npm = ["*"]
+bump = true
+breaking = "separate"
+automerge = true
+
+# Waits for review: `go get` can't hold back a new release or keep the go
+# directive where it is.
+[upgrade_prs.groups.go]
+dir = "go"
+go = ["*"]
+minimum_release_age = "0s"
+
+# Refreshes the digests. Moving to another tag stays a manual change.
+[upgrade_prs.groups.docker]
+docker = ["*"]
+automerge = true
+
+[upgrade_prs.groups.github-actions]
+github-actions = ["*"]
+bump = true
+breaking = "separate"
+automerge = true
 
 [wrappers.cargo]
 command = "mbx"

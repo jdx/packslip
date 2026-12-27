@@ -591,8 +591,10 @@ gh workflow run comment-release-fixes.yml -R jdx/packslip -f tag=vX.Y.Z -f dry_r
 
 Each entry is a repository secret unless marked (variable).
 
-- **`RELEASE_PLZ_TOKEN`**: fine-grained, with contents and pull-request write,
-  so the workflows' pushes, tags, and pull requests start later workflows.
+- **`RELEASE_PLZ_TOKEN`**: fine-grained, with contents, pull-request, and
+  workflows write, so the workflows' pushes, tags, and pull requests start
+  later workflows. `dependency-updates.yml` needs the last one to update
+  actions.
   Its account must bypass `protect-tags`, since release-plz creates `vX.Y.Z`
   with it.
 - **`RELEASE_PLZ_RELEASE=true`** (variable): enables the `release` job;
@@ -613,11 +615,6 @@ Each entry is a repository secret unless marked (variable).
 - **`CLOUDFLARE_TOKEN`**: account `Workers Scripts:Edit` and `jdx-releases`
   read access, for `site.yml`'s Worker deploys. It has no zone access,
   because the custom domains were attached by hand.
-- **`MISE_LOCK_APP_ID`, `MISE_LOCK_APP_PRIVATE_KEY`** (optional): an App for
-  `mise-lock.yml` to push a regenerated `mise.lock` and rendered files to
-  Renovate branches. It is not configured (only the unread
-  `MISE_LOCK_APP_CLIENT_ID` exists), so the push uses `GITHUB_TOKEN`, which
-  starts no workflow: close and reopen the Renovate pull request to run checks.
 - **`PACKSLIP_GPG_KEY`** (secret) and **`PACKSLIP_GPG_FINGERPRINT`**
   (variable): the dedicated package signing key and its full 40-character
   fingerprint. The key signs the APT and RPM repositories and the Debian
