@@ -163,8 +163,9 @@ Each command needs these Cargo features:
   `tests/release_candidate_test.py`.
 - **packslip.dev's release list:** `.github/packslip/yanked` and
   `.github/packslip/security`, read by `packslip-releases.yml`.
-- **Dependencies:** `.github/renovate.json`; on Renovate branches,
-  `mise-lock.yml` regenerates `mise.lock` and the rendered files.
+- **Dependencies:** `[upgrade_prs]` in `mise.toml`; `dependency-updates.yml`
+  opens the pull requests, and `upgrade-fixup.yml` regenerates the rendered
+  files on them.
 
 ### Generated files
 
