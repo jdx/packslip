@@ -1,7 +1,7 @@
 //! Command-scoped bootstrap orchestration. Discovery never supplies policy;
 //! authenticated lists and releases are checked under the persistent scope lock.
 use crate::{discovery, install_extract, install_fs, install_host, install_policy};
-use eyre::{Result, bail};
+use jdx_err::{Result, bail, err};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ impl Scope {
             }
             let home = absolute(
                 std::env::var_os("HOME")
-                    .ok_or_else(|| eyre::eyre!("HOME is required for user installation"))?
+                    .ok_or_else(|| err!("HOME is required for user installation"))?
                     .into(),
             )?;
             let xdg = |name: &str, fallback: &str| -> Result<PathBuf> {
@@ -97,8 +97,7 @@ impl Scope {
         {
             use known_folders::{KnownFolder, get_known_folder_path};
             let folder = |f| {
-                get_known_folder_path(f)
-                    .ok_or_else(|| eyre::eyre!("Windows known folder is unavailable"))
+                get_known_folder_path(f).ok_or_else(|| err!("Windows known folder is unavailable"))
             };
             let admin = folder(KnownFolder::ProgramData)?.join("packslip");
             if system {
@@ -207,8 +206,7 @@ fn constraints(
         caller.pubkey = Some(if crate::minisign::PublicKey::parse(text).is_ok() {
             text.clone()
         } else {
-            read_optional(Path::new(text))?
-                .ok_or_else(|| eyre::eyre!("public-key file is missing"))?
+            read_optional(Path::new(text))?.ok_or_else(|| err!("public-key file is missing"))?
         });
     }
     constraints.push(caller);
@@ -392,8 +390,7 @@ async fn install_in(
     let client =
         discovery::Client::new(scope.state.join("downloads"), request.offline, config.http)?;
     let root = if let Some(path) = &request.trusted_root {
-        let json =
-            read_optional(path)?.ok_or_else(|| eyre::eyre!("trusted root file is missing"))?;
+        let json = read_optional(path)?.ok_or_else(|| err!("trusted root file is missing"))?;
         crate::sigstore::trusted_root(Some(&json))?
     } else {
         let (repository, failed) = crate::trust_root::HttpRepository::production()?;
@@ -495,7 +492,7 @@ async fn install_in(
         let document = client
             .fetch_host(&project, &url, 16 * 1024 * 1024)
             .await?
-            .ok_or_else(|| eyre::eyre!("host project has no signed release list"))?;
+            .ok_or_else(|| err!("host project has no signed release list"))?;
         let bundle = std::str::from_utf8(document.bytes())?;
         let list = install_policy::list_host(&document, &constraints, options)?;
         check_list(
@@ -594,7 +591,7 @@ async fn install_in(
                 Err(crate::model::Selection::NoMatch) if candidates.latest => {
                     Ok(Step::Skip(no_artifact(&host, request.variant.as_deref())))
                 }
-                Err(error) => Err(eyre::Report::from(error)),
+                Err(error) => Err(jdx_err::Report::from(error)),
             }
         }
         .await
@@ -627,7 +624,7 @@ async fn install_in(
                 base.set_query(None);
                 base.set_fragment(None);
                 base.path_segments_mut()
-                    .map_err(|_| eyre::eyre!("bundle URL cannot locate artifacts"))?
+                    .map_err(|_| err!("bundle URL cannot locate artifacts"))?
                     .pop()
                     .push(&artifact.name);
                 base.to_string()
@@ -642,7 +639,7 @@ async fn install_in(
         }
         let parent = std::fs::canonicalize(
             tree.parent()
-                .ok_or_else(|| eyre::eyre!("installation tree has no parent"))?,
+                .ok_or_else(|| err!("installation tree has no parent"))?,
         )?;
         let extracted =
             install_extract::extract(input.path(), &artifact, &parent, request.limits)?;
@@ -710,7 +707,7 @@ async fn install_in(
         {
             warnings.push(format!("{} is absent from PATH; invoke the reported command paths or add this directory yourself", bin.display()));
         }
-        Ok::<_, eyre::Report>(Report {
+        Ok::<_, jdx_err::Report>(Report {
             project: project.as_str().into(),
             receipt,
             pin,
@@ -791,7 +788,11 @@ fn count(n: usize, noun: &str) -> String {
 
 /// A failure after a skip names what was skipped, so the error explains
 /// why install tried this release.
-fn after_skips(error: eyre::Report, release: &str, skipped: &[discovery::Skipped]) -> eyre::Report {
+fn after_skips(
+    error: jdx_err::Report,
+    release: &str,
+    skipped: &[discovery::Skipped],
+) -> jdx_err::Report {
     if skipped.is_empty() {
         return error;
     }
@@ -837,7 +838,7 @@ impl Lookup<'_> {
     async fn bundles(&self, selected: &discovery::Release) -> Result<Packslip> {
         let project = self.project.as_str();
         let mut accepted = None;
-        let mut unknown: Option<eyre::Report> = None;
+        let mut unknown: Option<jdx_err::Report> = None;
         let mut unsupported: Option<Option<String>> = None;
         for url in &selected.bundles {
             let listed_digest = self.list.and_then(|list| list.digest_of(url));
@@ -852,7 +853,7 @@ impl Lookup<'_> {
                     self.client
                         .fetch_host(self.project, url, 16 * 1024 * 1024)
                         .await?
-                        .ok_or_else(|| eyre::eyre!("release bundle is missing"))?,
+                        .ok_or_else(|| err!("release bundle is missing"))?,
                 )
             } else {
                 None
@@ -864,7 +865,7 @@ impl Lookup<'_> {
                         self.client
                             .fetch(url, 16 * 1024 * 1024)
                             .await?
-                            .ok_or_else(|| eyre::eyre!("release bundle is missing"))?,
+                            .ok_or_else(|| err!("release bundle is missing"))?,
                     )?,
                 })
             }
@@ -894,7 +895,7 @@ impl Lookup<'_> {
                     }
                     Candidate::Unreadable => {
                         unknown.get_or_insert_with(|| {
-                            eyre::eyre!("a packslip asset is not a readable bundle")
+                            err!("a packslip asset is not a readable bundle")
                         });
                         continue;
                     }

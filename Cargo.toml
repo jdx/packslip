@@ -50,7 +50,7 @@ cli = ["install-cli", "create", "manifest", "schema"]
 # A complete bootstrap installer suitable for distro packaging, without signing.
 install-cli = ["verify-cli", "install-launcher", "install-host"]
 # A verifier binary for consumers that do not need installation.
-verify-cli = ["dep:color-eyre", "dep:eyre", "dep:usage_rs"]
+verify-cli = ["dep:jdx-err", "dep:usage_rs"]
 # Authenticated, fresh trust-root refresh and offline cache replay.
 trust-root = ["dep:sigstore-tuf", "dep:reqwest", "dep:tempfile", "sigstore-trust-root/tuf"]
 discovery = ["trust-root", "dep:rustix", "dep:windows-sys"]
@@ -80,13 +80,12 @@ tempfile = { version = "3", optional = true }
 base64 = "0.23"
 blake2 = "0.11"
 bzip2 = { version = "0.6", optional = true }
-color-eyre = { version = "0.6", optional = true }
 ed25519-dalek = "3"
-eyre = { version = "0.6", optional = true }
 flate2 = { version = "1", optional = true }
 getrandom = { version = "0.4", optional = true }
 goblin = { version = "0.10", optional = true }
 hex = "0.4"
+jdx-err = { version = "0.1", features = ["cli"], optional = true }
 jiff = "1"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"], optional = true }
 lzma-rs = { version = "0.3", optional = true }
