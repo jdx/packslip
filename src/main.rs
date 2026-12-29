@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use eyre::{Context as _, Result, bail};
+use jdx_err::{PanicHook, Renderer, Result, WrapErr as _, bail, err};
 use packslip::cli::{BinInfo, Version};
 #[cfg(all(feature = "create", feature = "manifest"))]
 use packslip::create::{ArtifactInput, AssetInput, ListRequest, ListedRelease, Request};
@@ -364,7 +364,7 @@ impl RunWith<BinInfo> for Completion {
 
     fn run_with(self, _: BinInfo) -> Self::Output {
         let shell = usage_rs::complete::Shell::from_name(&self.shell)
-            .ok_or_else(|| eyre::eyre!("unsupported shell: {}", self.shell))?;
+            .ok_or_else(|| err!("unsupported shell: {}", self.shell))?;
         print!("{}", Cli::completion_script(shell));
         Ok(())
     }
@@ -2463,8 +2463,16 @@ fn describe_source(source: &sigstore::SourceRepository) -> String {
     line
 }
 
-fn main() -> Result<()> {
-    color_eyre::install()?;
+fn main() -> std::process::ExitCode {
+    PanicHook::new()
+        .app(BIN.name, BIN.version)
+        .issues_url("https://github.com/jdx/packslip/issues")
+        .install();
+
+    Renderer::new().handle_exit(run())
+}
+
+fn run() -> Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
     if let Some(answer) = Cli::completion_request(&args[1..]) {
         print!("{answer}");

@@ -4,7 +4,7 @@
 
 use std::ffi::{OsStr, OsString};
 
-use eyre::Result;
+use jdx_err::Result;
 use usage_rs::RunWith;
 
 /// Borrow `argv` as the slice of `OsStr` that usage-rs parses.
