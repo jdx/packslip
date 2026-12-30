@@ -32,6 +32,7 @@ tools = ["communique"]
 cargo = ["*"]
 source_urls = ["https://github.com/jdx/*"]
 bump = true
+breaking = "separate"
 minimum_release_age = "0s"
 automerge = true
 
