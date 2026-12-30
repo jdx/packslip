@@ -7,6 +7,8 @@ on:
         type: string
         required: true
     secrets:
+      PACKSLIP_GPG_KEY:
+        required: true
       CLOUDFLARE_ACCESS_KEY_ID:
         required: true
       CLOUDFLARE_SECRET_ACCESS_KEY:

@@ -642,30 +642,32 @@ workflow.
 
 Any workflow in jdx/packslip can read a repository secret, on any branch.
 `PACKSLIP_GPG_KEY` is therefore stored only in the `package-repositories` and
-`ppa-publishing` environments, which accept `main` and `v*` tags. A job that
-names an environment reads its secrets without the caller passing them. Never
-add the key as a repository secret again.
+`ppa-publishing` environments, which accept `main` and `v*` tags. Don't add it
+as a repository secret again.
+
+`release.yml` must keep passing the key by name, and the called workflows must
+keep declaring it, although `release.yml` itself can't read it. The job that
+names the environment then receives the environment's value. If the caller
+doesn't pass it, the secret is
+[empty in the called workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows),
+without an error.
 
 `COPR_API_LOGIN` and `COPR_API_TOKEN` are still repository secrets. To confine
-them to `copr-publishing`:
+them to `copr-publishing`, leave the workflows as they are and:
 
 1. Add both to the environment and confirm with
-   `gh secret list -R jdx/packslip --env copr-publishing`.
-2. In one pull request, remove them from the `secrets:` block of the
-   `distro-source` call in `release.yml` and from the `workflow_call`
-   declaration in `distro-source.yml`.
-3. Delete the repository secrets; until then a dispatched run still reads
-   them, so earlier tests prove nothing:
+   `gh secret list -R jdx/packslip --env copr-publishing`. From then on, the
+   environment's values take precedence.
+2. Increment `PPA_REVISION`, because Launchpad rejects a repeated source
+   version by email after `dput` succeeds. Then dispatch `distro-source.yml`
+   for the latest stable tag and confirm that COPR still builds.
+3. Delete the repository secrets:
 
    ```sh
    for name in COPR_API_LOGIN COPR_API_TOKEN; do
      gh secret delete "$name" -R jdx/packslip
    done
    ```
-
-4. Increment `PPA_REVISION`, because Launchpad rejects a repeated source
-   version by email after `dput` succeeds. Then dispatch `distro-source.yml`
-   for the latest stable tag and confirm that COPR still builds.
 
 The `CLOUDFLARE_*` secrets stay repository secrets, because the `release`
 job and `packslip-releases.yml` use them outside any environment.

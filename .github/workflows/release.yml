@@ -523,6 +523,7 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
     secrets:
+      PACKSLIP_GPG_KEY: ${{ secrets.PACKSLIP_GPG_KEY }}
       COPR_API_LOGIN: ${{ secrets.COPR_API_LOGIN }}
       COPR_API_TOKEN: ${{ secrets.COPR_API_TOKEN }}
 
@@ -533,6 +534,7 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
     secrets:
+      PACKSLIP_GPG_KEY: ${{ secrets.PACKSLIP_GPG_KEY }}
       CLOUDFLARE_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
       CLOUDFLARE_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
 
