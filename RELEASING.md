@@ -589,7 +589,8 @@ gh workflow run comment-release-fixes.yml -R jdx/packslip -f tag=vX.Y.Z -f dry_r
 
 ### Secrets and variables
 
-Each entry is a repository secret unless marked (variable).
+Each entry is a repository secret unless marked (variable) or (environment
+secret).
 
 - **`RELEASE_PLZ_TOKEN`**: fine-grained, with contents, pull-request, and
   workflows write, so the workflows' pushes, tags, and pull requests start
@@ -615,10 +616,11 @@ Each entry is a repository secret unless marked (variable).
 - **`CLOUDFLARE_TOKEN`**: account `Workers Scripts:Edit` and `jdx-releases`
   read access, for `site.yml`'s Worker deploys. It has no zone access,
   because the custom domains were attached by hand.
-- **`PACKSLIP_GPG_KEY`** (secret) and **`PACKSLIP_GPG_FINGERPRINT`**
-  (variable): the dedicated package signing key and its full 40-character
-  fingerprint. The key signs the APT and RPM repositories and the Debian
-  source upload, so Launchpad must accept it.
+- **`PACKSLIP_GPG_KEY`** (environment secret, in both `package-repositories`
+  and `ppa-publishing`) and **`PACKSLIP_GPG_FINGERPRINT`** (variable): the
+  dedicated package signing key and its full 40-character fingerprint. The
+  key signs the APT and RPM repositories and the Debian source upload, so
+  Launchpad must accept it.
 - **`COPR_API_LOGIN`, `COPR_API_TOKEN`**: COPR build submission credentials.
 - **`PPA_NAME`, `PPA_DISTRIBUTION`, `PPA_REVISION`** (variables): default
   `ppa:jdxcode/packslip`, Ubuntu series `resolute`, and `1`. Increment the
@@ -638,37 +640,43 @@ workflow.
 
 ### Confine the package credentials
 
-Any workflow in jdx/packslip can read a repository secret. To confine
-`PACKSLIP_GPG_KEY`, `COPR_API_LOGIN`, and `COPR_API_TOKEN` to their
-environments:
+Any workflow in jdx/packslip can read a repository secret, on any branch.
+`PACKSLIP_GPG_KEY` therefore belongs only in the `package-repositories` and
+`ppa-publishing` environments, which accept `main` and `v*` tags. If
+`gh secret list -R jdx/packslip` shows it as a repository secret too, first
+confirm that both environments have it. Then delete the repository secret and
+check that signing still works:
 
-1. Add `PACKSLIP_GPG_KEY` to the `package-repositories` and `ppa-publishing`
-   environments, and the COPR pair to `copr-publishing`. Confirm:
+```sh
+gh secret delete PACKSLIP_GPG_KEY -R jdx/packslip
+gh workflow run package-repositories.yml -R jdx/packslip -f tag=vX.Y.Z
+```
+
+`release.yml` must keep passing the key by name, and the called workflows must
+keep declaring it, although `release.yml` itself can't read it. The job that
+names the environment then receives the environment's value. If the caller
+stops passing it, the run fails, because the called workflows declare it as
+required. If the declaration is gone too, or the environment has no value, the
+key is
+[empty in the called workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows),
+without an error.
+
+`COPR_API_LOGIN` and `COPR_API_TOKEN` are still repository secrets. To confine
+them to `copr-publishing`, leave the workflows as they are and:
+
+1. Add both to the environment and confirm with
+   `gh secret list -R jdx/packslip --env copr-publishing`. From then on, the
+   environment's values take precedence.
+2. Increment `PPA_REVISION`, because Launchpad rejects a repeated source
+   version by email after `dput` succeeds. Then dispatch `distro-source.yml`
+   for the latest stable tag and confirm that COPR still builds.
+3. Delete the repository secrets:
 
    ```sh
-   for env in package-repositories ppa-publishing copr-publishing; do
-     gh secret list -R jdx/packslip --env "$env"
-   done
-   ```
-
-2. In one pull request, remove them from the `secrets:` blocks of the
-   `distro-source` and `package-repositories` calls in `release.yml` and from
-   both workflows' `workflow_call` declarations. A job that names an
-   environment reads its secrets without the caller passing them.
-3. Delete the repository secrets; until then a dispatched run still reads
-   them, so earlier tests prove nothing:
-
-   ```sh
-   for name in PACKSLIP_GPG_KEY COPR_API_LOGIN COPR_API_TOKEN; do
+   for name in COPR_API_LOGIN COPR_API_TOKEN; do
      gh secret delete "$name" -R jdx/packslip
    done
    ```
-
-4. Dispatch `package-repositories.yml` for the latest stable tag
-   ([A publishing job failed](#a-publishing-job-failed)) and confirm that it
-   still signs. Before testing `distro-source.yml`, increment `PPA_REVISION`:
-   Launchpad rejects a repeated source version, by email after `dput`
-   succeeds.
 
 The `CLOUDFLARE_*` secrets stay repository secrets, because the `release`
 job and `packslip-releases.yml` use them outside any environment.
@@ -778,9 +786,9 @@ the site's `static/gpg-key.pub` only when R2 has none.
    `rpm --import`. Test those commands on native machines first.
 4. Give users time to add it; publications sign with the current key until
    the switch.
-5. Switch: update `PACKSLIP_GPG_KEY` and `PACKSLIP_GPG_FINGERPRINT`, register
-   the new key with Launchpad, and replace `static/gpg-key.pub`. Then
-   dispatch `package-repositories.yml` for the latest stable tag, which
+5. Switch: update `PACKSLIP_GPG_KEY` in both environments and
+   `PACKSLIP_GPG_FINGERPRINT`, register the new key with Launchpad, and
+   replace `static/gpg-key.pub`. Then dispatch `package-repositories.yml` for the latest stable tag, which
    re-signs both repositories and replaces `/gpg-key.pub`.
 6. Make the install page name only the new key at `/gpg-key.pub`, and delete
    the separate file.
