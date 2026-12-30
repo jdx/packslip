@@ -7,8 +7,6 @@ on:
         type: string
         required: true
     secrets:
-      PACKSLIP_GPG_KEY:
-        required: true
       COPR_API_LOGIN:
         required: true
       COPR_API_TOKEN:
