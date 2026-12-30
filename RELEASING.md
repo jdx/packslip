@@ -641,14 +641,23 @@ workflow.
 ### Confine the package credentials
 
 Any workflow in jdx/packslip can read a repository secret, on any branch.
-`PACKSLIP_GPG_KEY` is therefore stored only in the `package-repositories` and
-`ppa-publishing` environments, which accept `main` and `v*` tags. Don't add it
-as a repository secret again.
+`PACKSLIP_GPG_KEY` therefore belongs only in the `package-repositories` and
+`ppa-publishing` environments, which accept `main` and `v*` tags. If
+`gh secret list -R jdx/packslip` shows it as a repository secret too, first
+confirm that both environments have it. Then delete the repository secret and
+check that signing still works:
+
+```sh
+gh secret delete PACKSLIP_GPG_KEY -R jdx/packslip
+gh workflow run package-repositories.yml -R jdx/packslip -f tag=vX.Y.Z
+```
 
 `release.yml` must keep passing the key by name, and the called workflows must
 keep declaring it, although `release.yml` itself can't read it. The job that
 names the environment then receives the environment's value. If the caller
-doesn't pass it, the secret is
+stops passing it, the run fails, because the called workflows declare it as
+required. If the declaration is gone too, or the environment has no value, the
+key is
 [empty in the called workflow](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows),
 without an error.
 
