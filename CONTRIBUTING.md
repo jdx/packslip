@@ -29,7 +29,7 @@ You need:
 - Rust 1.93+ through rustup (`rust-version` in `Cargo.toml`). `mise.toml`
   pins no toolchain; with an older default, prefix commands with
   `RUSTUP_TOOLCHAIN=1.93.0`.
-- mise 2026.12.22+ (`min_version` in `mise.toml`).
+- mise 2026.12.23+ (`min_version` in `mise.toml`).
 - Python 3.11+ for release-candidate tests and packaging, 3.9+ for the
   docs scripts.
 - Node.js 20+ for the verifier and Worker tests; `packages/packslip/`
