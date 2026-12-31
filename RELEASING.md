@@ -358,8 +358,12 @@ the workflow that signs new releases, so consumers see one signer.
 If a failure was temporary, repeat the failed jobs. Otherwise fix it on `main`
 and [replace the release](#start-replace-or-hold-a-release).
 
-If the branch moved during the run, the job `Pin the files` or `plan` fails.
-Start a new run for the branch:
+If the branch moved during the run, the job `Pin the files` or `plan` fails. If
+the release was replaced, its new run is the one that counts. If somebody
+pushed another commit, no run accepts the branch anymore:
+[remove the commit](#remove-a-commit-from-a-release-branch).
+
+To start a new run for a branch:
 
 ```sh
 gh workflow run release-plz.yml -R jdx/packslip -f branch=release/X.Y.Z
@@ -376,7 +380,7 @@ them: 35 days. After that, replace the release.
 | --- | --- | --- |
 | `the release files differ from the committed digests` | The artifact is not what was built | Replace the release |
 | `the release files were not built by the publishing workflow on main` | The digest map names another run | Replace the release |
-| `release/X.Y.Z is now at ...` | Something was pushed to the branch after the confirmation | Start a new run |
+| `release/X.Y.Z is now at ...` | Something was pushed to the branch after the confirmation | [Remove it](#remove-a-commit-from-a-release-branch), then repeat the failed jobs |
 | `there is no draft for this release` | The draft was deleted | Repeat all jobs |
 | `release asset inventory mismatch` | A file of the draft was added or deleted | Repeat all jobs |
 | `release asset digest mismatch` and a file name | A file of the draft was replaced | Repeat all jobs |
@@ -391,6 +395,21 @@ the release, because crates.io never takes a version twice. The ref
 `refs/communique/publishing/X.Y.Z` marks this, and the run deletes it once the
 tag exists. If you have to give up on that version, close the pull request,
 delete the ref, and [publish another version](#publish-another-version).
+
+### Remove a commit from a release branch
+
+A release branch has only communique's commit and the one with the digests. With
+anything else on it, a release that isn't tagged yet is refused. As long as the
+crate isn't on crates.io, [replace the release](#start-replace-or-hold-a-release).
+
+After that, move the branch back to the commit that was confirmed, which the
+release site and the error message name. This is the only reason to force-push
+a release branch. `UNWANTED` is the commit that it's at now:
+
+```sh
+git fetch origin
+git push --force-with-lease=release/X.Y.Z:UNWANTED origin CONFIRMED:refs/heads/release/X.Y.Z
+```
 
 ### The Go or major tag is missing
 
