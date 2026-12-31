@@ -369,7 +369,9 @@ runs:
           # by subject digest, whoever attested it, so the link is the same
           # whether this step attested the file or an earlier job did.
           for f in "${files[@]}"; do
-            digest=$(sha256sum "$f" | cut -d' ' -f1)
+            # Read from stdin: given a name with a backslash in it, as
+            # RUNNER_TEMP has on Windows, sha256sum starts the line with one.
+            digest=$(sha256sum <"$f" | cut -d' ' -f1)
             args+=(--provenance "${f##*/}=${API}/repos/${REPO}/attestations/sha256:${digest}")
           done
         fi
