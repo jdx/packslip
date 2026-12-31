@@ -384,6 +384,7 @@ jobs:
         if: env.CANDIDATE_PUBLISHED != 'true'
         continue-on-error: true
         with:
+          min_version: 2026.12.22
           cache: false
           install_args: communique
         env:
