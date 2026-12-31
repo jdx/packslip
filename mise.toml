@@ -1,4 +1,4 @@
-min_version = "2026.9.7"
+min_version = "2026.12.22"
 
 [tools]
 mr-boxington = { version = "latest", minimum_release_age = "0s" }
@@ -13,41 +13,21 @@ usage = { version = "latest", minimum_release_age = "0s" }
 # Updates .github/workflows/actions.lock along with the actions.
 gh-actions-lock = "latest"
 
-# Update pull requests, opened by .github/workflows/dependency-updates.yml.
+# Update pull requests, opened by .github/workflows/dependency-updates.yml. The
+# groups below change the shared ones or come before them.
 [upgrade_prs]
-minimum_release_age = "7d"
-
-[upgrade_prs.groups.tools]
-tools = ["*"]
-exclude_tools = ["communique"]
-bump = true
-automerge = true
+extends = "git::https://github.com/jdx/workflows.git//upgrade-prs.toml"
 
 # Waits for review: see the comment on communique in [tools].
 [upgrade_prs.groups.communique]
 tools = ["communique"]
+automerge = false
 
-# Crates jdx releases need no waiting period. This group also runs daily.
-[upgrade_prs.groups.cargo-jdx]
-cargo = ["*"]
-source_urls = ["https://github.com/jdx/*"]
-bump = true
-breaking = "separate"
-minimum_release_age = "0s"
-automerge = true
-
-[upgrade_prs.groups.cargo]
-cargo = ["*"]
-bump = true
-breaking = "separate"
-automerge = true
+[upgrade_prs.groups.tools]
+exclude_tools = ["communique"]
 
 [upgrade_prs.groups.npm]
 dir = "packages/packslip"
-npm = ["*"]
-bump = true
-breaking = "separate"
-automerge = true
 
 # Waits for review: `go get` can't hold back a new release or keep the go
 # directive where it is.
@@ -55,18 +35,7 @@ automerge = true
 dir = "go"
 go = ["*"]
 minimum_release_age = "0s"
-
-# Refreshes the digests. Moving to another tag stays a manual change.
-[upgrade_prs.groups.docker]
-docker = ["*"]
-automerge = true
-
-[upgrade_prs.groups.github-actions]
-github-actions = ["*"]
-age_exclude = ["jdx/workflows"]
-bump = true
-breaking = "separate"
-automerge = true
+automerge = false
 
 [wrappers.cargo]
 command = "mbx"
