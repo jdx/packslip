@@ -1,27 +1,20 @@
 #!/usr/bin/env bash
-# Describe one packslip release as packslip.dev and publish the result:
-# create and sign the bundle for the files in dist/, verify it under this
-# repository's identity, and copy the files and the bundle to the download
-# host. Run by release.yml for the release being cut, and by its backfill
-# job for a release that shipped before packslip.dev served its own.
+# Describe one packslip release as packslip.dev: create and sign the bundle for
+# the files in dist/, and verify it under release.yml's identity. Nothing is
+# published; scripts/upload-release.sh does that. Run by release.yml for the
+# release being made, and by its backfill job for a release that shipped before
+# packslip.dev served its own.
 #
 # Environment:
 #   TAG           the release tag, v1.2.3
 #   COMMIT        the commit the release was built from
 #   PUBLISHED_AT  RFC 3339 publication time; defaults to now
 #   GITHUB_REPOSITORY, GITHUB_API_URL  as the runner sets them
-#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY  for the R2 bucket
-# Expects `packslip` on PATH and the release files in dist/.
+# Expects `packslip` on PATH and the release files in dist/. Writes
+# packslip/packslip.sigstore.json.
 set -euo pipefail
 
 host=packslip.dev
-bucket=jdx-releases
-prefix=packslip
-immutable="public, max-age=31536000, immutable"
-
-export AWS_REGION=auto
-export AWS_ENDPOINT_URL=https://6e243906ff257b965bcae8025c2fc344.r2.cloudflarestorage.com
-
 version="${TAG#v}"
 # The install scripts (installer/render.sh) are published with the release
 # but are not artifacts: nothing selects them for a host, and they pin the
@@ -34,9 +27,10 @@ for f in dist/*; do
   esac
 done
 args=()
-# A staged release was built on a branch, not from the later version tag.
-# Preserve its actual source commit and omit a misleading source.tag.
-if [ "$(git rev-list -n1 "$TAG")" = "$COMMIT" ]; then
+# The tag names the commit after the one that was built, which adds the digests
+# of these files, and it doesn't exist yet while a release is signed. Give the
+# build's own commit then, without a source.tag that contradicts it.
+if [ "$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")" = "$COMMIT" ]; then
   args+=(--tag "$TAG")
 fi
 if [ -n "${PUBLISHED_AT:-}" ]; then
@@ -83,16 +77,9 @@ packslip create \
   "${args[@]}" \
   "${files[@]}"
 packslip verify packslip/packslip.sigstore.json \
-  --identity-prefix "https://github.com/${GITHUB_REPOSITORY}/" \
+  --identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" \
   --issuer https://token.actions.githubusercontent.com \
   --artifact "dist/packslip-v${version}-linux-x64.tar.xz" \
   --artifact dist/packslip.usage.kdl \
   "${resource_artifacts[@]}" \
   "${executables[@]}"
-
-# The files first and the bundle last: a release is only discoverable once
-# its list names the bundle, and the bundle only lands when everything it
-# describes is already in place.
-aws s3 cp dist/ "s3://${bucket}/${prefix}/${TAG}/" --recursive --cache-control "$immutable"
-aws s3 cp packslip/packslip.sigstore.json "s3://${bucket}/${prefix}/${TAG}/packslip.sigstore.json" \
-  --content-type application/json --cache-control "$immutable"

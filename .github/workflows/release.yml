@@ -1,12 +1,45 @@
+# Signs a release and pushes its container image. release-plz.yml calls this on
+# main, once for each of the two, after the release is confirmed.
+#
+# Don't rename this file, and sign releases nowhere else: installers of packslip
+# remember that this workflow file signed them.
 name: release
 
-# Build/stage the release PR candidate, then promote the same bytes when
-# release-plz tags the merged PR (see RELEASING.md). Major action tags do
-# not start releases of their own.
 on:
-  push:
-    branches: [release-plz]
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_call:
+    inputs:
+      job:
+        description: What to do, as `sign` or `image`
+        type: string
+        required: true
+      tag:
+        description: Tag of the release, such as v1.2.3
+        type: string
+        required: true
+      commit:
+        description: Full hash of the confirmed release commit
+        type: string
+        required: true
+      run-id:
+        description: Run that built the release files, for `sign`
+        type: string
+        default: ""
+    secrets:
+      APPLE_API_KEY_P8:
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER_ID:
+        required: false
+      # Only the backfill job uses these two.
+      CLOUDFLARE_ACCESS_KEY_ID:
+        required: false
+      CLOUDFLARE_SECRET_ACCESS_KEY:
+        required: false
+    outputs:
+      bundle-sha256:
+        description: Digest of the signed packslip in the draft
+        value: ${{ jobs.sign.outputs.bundle-sha256 }}
   # A release that shipped before packslip.dev served its own can be
   # described again under that name; see the backfill job.
   workflow_dispatch:
@@ -18,162 +51,46 @@ on:
 permissions:
   contents: read
 
-# Candidate builds and tag promotion must not mutate the same draft concurrently.
+# release-plz.yml has a group of its own. This is for a backfill next to it.
 concurrency:
-  group: packslip-release
-  queue: max
+  group: sign-${{ inputs.tag || inputs.backfill-tag }}
   cancel-in-progress: false
-
-env:
-  CARGO_TERM_COLOR: always
+  queue: max
 
 jobs:
-  version:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
-      mode: ${{ steps.mode.outputs.mode }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Check the shared action and CLI version
-        id: version
-        shell: python
-        run: |
-          import os
-          import re
-          import tomllib
-
-          with open("Cargo.toml", "rb") as manifest:
-              version = tomllib.load(manifest)["package"]["version"]
-          if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version):
-              raise SystemExit(f"unsupported release version: {version}")
-          tag = os.environ["GITHUB_REF_NAME"]
-          if os.environ["GITHUB_REF_TYPE"] == "tag" and tag != f"v{version}":
-              raise SystemExit(f"release tag {tag} does not match Cargo.toml v{version}")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"major-tag=v{version.split('.')[0]}\n")
-              output.write(f"tag=v{version}\n")
-      - name: Detect a staged candidate
-        id: mode
-        run: echo "mode=$(python3 scripts/release-candidate.py mode)" >> "$GITHUB_OUTPUT"
-
-  # Go module tags must carry the module directory prefix, but share the
-  # release version and commit with the CLI and npm package. Go module proxies
-  # distribute directly from this tag; no registry publish is needed. The
-  # repository ruleset restricts tag creation, which github.token cannot bypass,
-  # so this job pushes with RELEASE_PLZ_TOKEN.
-  go-module-tag:
-    needs: version
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  # Signing settles who built the binary; notarization is what Gatekeeper
+  # demands once a download carries the quarantine bit, which is to say
+  # whenever someone fetches it in a browser rather than with curl. Without a
+  # ticket it is blocked behind a "cannot be verified" dialog that only a
+  # deliberate override gets past.
+  #
+  # The ticket lives on Apple's side and is keyed to the binary's cdhash, so
+  # notarizing does not rewrite the file. Stapling would, but `stapler` only
+  # writes into bundles, disk images, and installer packages, and this is a
+  # bare Mach-O; Gatekeeper resolves the ticket online instead.
+  notarize:
+    if: inputs.job == 'sign'
+    environment: release
+    runs-on: macos-latest
+    timeout-minutes: 45
     permissions:
-      contents: write
+      actions: read
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          ref: ${{ inputs.commit }}
           persist-credentials: false
-      - name: Create the matching Go module tag
-        env:
-          VERSION_TAG: ${{ needs.version.outputs.tag }}
-          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
-        run: |
-          set -euo pipefail
-          tag="go/$VERSION_TAG"
-          target="$(git rev-parse HEAD)"
-          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-            test "$(git rev-list -n1 "$tag")" = "$target"
-            exit 0
-          fi
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            tag -a "$tag" -m "packslip Go $VERSION_TAG"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$tag"
-
-  build:
-    needs: version
-    if: github.ref == 'refs/heads/release-plz' && needs.version.outputs.mode == 'build'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-musl
-            runner: ubuntu-latest
-            asset: linux-x64
-          - target: aarch64-unknown-linux-musl
-            runner: ubuntu-24.04-arm
-            asset: linux-arm64
-          # macOS is arm64 only. Every Mac Apple sells runs Apple silicon,
-          # so an x64 build would be a second signed and notarized artifact
-          # serving a shrinking audience. Intel Macs get no prebuilt
-          # packslip: Rosetta 2 runs x86_64 code on Apple silicon, not arm64
-          # code on Intel, so they build from source
-          # (see scripts/install-packslip.sh).
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-            asset: darwin-arm64
-          - target: x86_64-pc-windows-msvc
-            runner: windows-latest
-            asset: windows-x64
-          # Built natively rather than cross-compiled from the x64 image:
-          # aws-lc-sys compiles C and assembly for the host toolchain, and
-          # arranging an ARM64 MSVC cross-build is more moving parts than a
-          # runner that is already the target.
-          - target: aarch64-pc-windows-msvc
-            runner: windows-11-arm
-            asset: windows-arm64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      # The Developer ID certificate has to be in the keychain before the
-      # signing step below can find it.
-      - if: contains(matrix.target, 'apple')
-        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
-        with:
-          p12-file-base64: ${{ secrets.CERTIFICATES_P12 }}
-          p12-password: ${{ secrets.CERTIFICATES_P12_PASS }}
-      # The runner image ships a stable toolchain; only the cross-compiled
-      # targets have to be added to it.
-      - run: rustup target add ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          lookup-only: true
-          key: ${{ matrix.target }}
-      - if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }}
+          name: release-files
+          path: dist
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: Notarize the macOS binary
         env:
-          # aws-lc-sys (rustls' crypto) builds C on every target: point cc
-          # at musl-gcc for the musl targets and use prebuilt NASM objects
-          # on Windows. Leave RUSTFLAGS unset: it would replace the static
-          # C runtime that .cargo/config.toml gives the Windows builds.
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          CC_aarch64_unknown_linux_musl: musl-gcc
-          AWS_LC_SYS_PREBUILT_NASM: "1"
-      # Signing settles who built the binary; notarization is what Gatekeeper
-      # demands once a download carries the quarantine bit, which is to say
-      # whenever someone fetches it in a browser rather than with curl.
-      # Without a ticket it is blocked behind a "cannot be verified" dialog
-      # that only a deliberate override gets past.
-      #
-      # The ticket lives on Apple's side and is keyed to the binary's cdhash,
-      # so notarizing does not rewrite the file that gets packaged below.
-      # Stapling would, but `stapler` only writes into bundles, disk images,
-      # and installer packages, and this is a bare Mach-O in an archive;
-      # Gatekeeper resolves the ticket online instead.
-      - name: Sign and notarize the macOS binary
-        if: contains(matrix.target, 'apple')
-        shell: bash
-        env:
-          BINARY: target/${{ matrix.target }}/release/packslip
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
@@ -184,11 +101,13 @@ jobs:
             echo "::error title=Notarization credentials missing::App Store Connect credentials are required for macOS releases."
             exit 1
           fi
-
-          # --options runtime and --timestamp are what the notary service
-          # requires; without them a submission comes back Invalid.
-          codesign -f --options runtime --timestamp --prefix dev.jdx. \
-            -s "Developer ID Application: Jeffrey Dickey (4993Y37DX6)" "$BINARY"
+          name="packslip-$TAG-darwin-arm64"
+          BINARY="dist/$name"
+          # Only what the confirmed commit names is submitted.
+          jq -er --arg name "$name" '"\(.assets[$name].sha256)  dist/\($name)"' action/release.json |
+            shasum -a 256 --check --strict
+          # An artifact keeps no executable bit.
+          chmod +x "$BINARY"
           codesign --verify --strict --verbose=2 "$BINARY"
 
           # Outside the workspace, so no later step can sweep the key into an
@@ -227,243 +146,67 @@ jobs:
             exit 1
           fi
           echo "notarized: submission $id"
-      - name: Package
-        shell: bash
-        env:
-          PACKAGE_TARGET: ${{ matrix.target }}
-          RELEASE_TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          version="${RELEASE_TAG#v}"
-          name="packslip-v${version}-${{ matrix.asset }}"
-          mkdir -p "dist/$name"
-          if [[ "$PACKAGE_TARGET" == *windows* ]]; then
-            cp "target/${{ matrix.target }}/release/packslip.exe" "dist/$name/"
-            (cd dist && 7z a -bd "$name.zip" "$name" >/dev/null)
-          else
-            cp "target/${{ matrix.target }}/release/packslip" "dist/$name/"
-            tar -C dist -cJf "dist/$name.tar.xz" "$name"
-          fi
-          rm -r "dist/$name"
-          # The executable alone too, which installer/install.sh and
-          # install.ps1 download: many container images cannot unpack
-          # .tar.xz, and some have no tar at all.
-          if [[ "$PACKAGE_TARGET" == *windows* ]]; then
-            cp "target/${{ matrix.target }}/release/packslip.exe" "dist/$name.exe"
-          else
-            cp "target/${{ matrix.target }}/release/packslip" "dist/$name"
-          fi
-          ls -la dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.asset }}
-          path: dist/*
-          if-no-files-found: error
 
-  stage:
-    needs: [version, build]
-    if: github.ref == 'refs/heads/release-plz'
+  sign:
+    needs: notarize
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write
+    outputs:
+      bundle-sha256: ${{ steps.draft.outputs.bundle-sha256 }}
     env:
-      RELEASE_TAG: ${{ needs.version.outputs.tag }}
+      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
-          # Compare the candidate source with the subsequent metadata commit.
           fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: release-files
           path: dist
-          merge-multiple: true
-      - name: Install completion syntax checkers
-        timeout-minutes: 5
-        run: |
-          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
-            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
-          fi
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y zsh fish
-          # Hosted runners include PowerShell; Namespace images have its signed apt repository.
-          if ! command -v pwsh >/dev/null 2>&1; then
-            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y powershell
-          fi
-      - name: Generate the CLI resources
-        run: |
-          set -euo pipefail
-          mkdir -p bin
-          tar -xJf "dist/packslip-${RELEASE_TAG}-linux-x64.tar.xz" --strip-components=1 -C bin
-          bin/packslip usage > dist/packslip.usage.kdl
-          cp packslip.1 dist/packslip.1
-          test -s dist/packslip.1
-          for shell in bash zsh fish powershell; do
-            bin/packslip completion "$shell" > "dist/packslip.$shell"
-            test -s "dist/packslip.$shell"
-            grep -Fq '__complete_word__' "dist/packslip.$shell"
-            bin/packslip __complete_word__ --shell "$shell" --line 'packslip ver' | grep -F -- 'verify' >/dev/null
-          done
-          bash -n dist/packslip.bash
-          zsh -n dist/packslip.zsh
-          fish --no-execute dist/packslip.fish
-          cat > completion-syntax-check.ps1 <<'POWERSHELL'
-          $ErrorActionPreference = 'Stop'
-          foreach ($script in Get-ChildItem -LiteralPath "dist" -Filter '*.powershell') {
-            $parseErrors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$parseErrors)
-            if ($parseErrors.Count) { $parseErrors | Write-Error; exit 1 }
-          }
-          POWERSHELL
-          pwsh -NoProfile -NonInteractive -File completion-syntax-check.ps1
-      # Written into dist/ before the attestation, so the scripts are
-      # attested, attached to the release, and copied to R2 for packslip.sh
-      # with every other release file.
-      - name: Write the install scripts
-        run: installer/render.sh "${RELEASE_TAG#v}" dist
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+      - name: Check the files against the confirmed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release-candidate.py files
       - name: Attest the release files
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
-      - name: Stage and checksum the draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release-candidate.py stage
-      # This existing PAT only pushes the metadata commit, so PR CI runs again.
-      # It is not passed to a binary, signing action, or attestation step.
-      - name: Commit the verified digest map to the release PR
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
-        run: |
-          set -euo pipefail
-          git add action/release.json
-          git -c user.name='release-plz[bot]' -c user.email='release-plz+bot@users.noreply.github.com' \
-            commit -m "chore: pin release candidate archives"
-          # A normal fast-forward push rejects a newer release-plz refresh.
-          git -c credential.helper='!gh auth git-credential' push origin HEAD:refs/heads/release-plz
-
-  ready:
-    needs: version
-    if: github.ref == 'refs/heads/release-plz' && needs.version.outputs.mode == 'ready'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Verify the staged candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # Draft listings need push access. Keep this job read-only: validate
-        # the tree and successful build; the write-scoped publication gate
-        # validates the private draft inventory before crate/tag publication.
-        run: python3 scripts/release-candidate.py check --build-run
-
-  release:
-    needs: version
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Verify and download the original candidate bytes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release-candidate.py download
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        if: env.CANDIDATE_PUBLISHED != 'true'
-        continue-on-error: true
-        with:
-          min_version: 2026.12.23
-          cache: false
-          install_args: communique
-        env:
-          MISE_LOCKED: "1"
-      - name: Rewrite the release body with Communiqué
-        if: env.CANDIDATE_PUBLISHED != 'true'
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          # The rule only accepts this workflow on v tags.
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-        run: |
-          # communique writes the review report before it updates the release,
-          # so add the report to the summary even when that update fails.
-          append_coverage() {
-            if [[ -f "$RUNNER_TEMP/communique-coverage.md" ]]; then
-              cat "$RUNNER_TEMP/communique-coverage.md" >> "$GITHUB_STEP_SUMMARY" ||
-                echo "::warning::could not add the communique coverage report to the job summary"
-            fi
-          }
-          trap append_coverage EXIT
-          communique generate "$GITHUB_REF_NAME" --github-release \
-            --review-report "$RUNNER_TEMP/communique-coverage.md"
-      # Dogfood: the verified candidate binary signs its release manifest with
-      # this job's identity, as the project packslip.dev, and publishes the
-      # files and the bundle where that name says they are. The bundle is
-      # attached to the GitHub release too, for anyone reading it there.
-      - name: Publish this release's packslip
-        if: env.CANDIDATE_PUBLISHED != 'true'
-        env:
-          TAG: ${{ github.ref_name }}
-          # The manifest names the actual build source, not a fictional tag build.
-          COMMIT: ${{ env.CANDIDATE_SOURCE }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-          GH_TOKEN: ${{ github.token }}
+      # Dogfood: the released binary signs its own release manifest with this
+      # job's identity, as the project packslip.dev.
+      - name: Sign this release's packslip
         run: |
           set -euo pipefail
           mkdir -p bin
-          tar -xJf "dist/packslip-v${TAG#v}-linux-x64.tar.xz" --strip-components=1 -C bin
+          tar -xJf "dist/packslip-$TAG-linux-x64.tar.xz" --strip-components=1 -C bin
+          # The manifest names the commit that the files were built from. The
+          # tagged commit follows it and only adds action/release.json.
+          COMMIT=$(jq -er .source_commit action/release.json)
+          export COMMIT
           PATH="$PWD/bin:$PATH" scripts/describe-release.sh
-          gh release upload "$TAG" packslip/packslip.sigstore.json --clobber
-      - name: Publish the release
-        if: env.CANDIDATE_PUBLISHED != 'true'
+      - name: Put everything into the draft release
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release-candidate.py publish
-      # The action follows releases of the same CLI major, only after the
-      # binaries are public. A push made with
-      # the built-in token starts no workflow, so this cannot recurse.
-      - name: Move the shared major action tag
-        id: finish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # A rerun verifies published bytes but never overwrites public assets.
-        # It can finish this update, or leave a newer major-tag release intact.
-        run: python3 scripts/release-candidate.py finish
-
-  # The release list at https://packslip.dev/.well-known/packslip.json,
-  # rebuilt once the release above is public so the action can install the
-  # CLI it was released with.
-  list:
-    needs: release
-    uses: $/.github/workflows/packslip-releases.yml
-    secrets:
-      CLOUDFLARE_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
-      CLOUDFLARE_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-    permissions:
-      contents: read
-      id-token: write
+        run: python3 scripts/release-candidate.py draft
 
   # ghcr.io/jdx/packslip: the release's static Linux executables and a CA
   # bundle on an otherwise empty image, for COPY --from in a Dockerfile, so
-  # that one digest pins both architectures. It is built from the files the
-  # build job made and the release attested, not compiled again, pushed once
-  # the release is public, and attested like the release files.
+  # that one digest pins both architectures. It is built from the published
+  # files, not compiled again, and attested like them. That attestation names
+  # this workflow file, so the job stays here.
   image:
-    needs: release
+    if: inputs.job == 'image'
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -471,17 +214,20 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    env:
+      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false
           fetch-depth: 0
       - name: Download the published Linux executables
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" -D dist \
-            -p "packslip-${GITHUB_REF_NAME}-linux-x64" -p "packslip-${GITHUB_REF_NAME}-linux-arm64"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dist \
+            -p "packslip-${TAG}-linux-x64" -p "packslip-${TAG}-linux-arm64"
           python3 scripts/release-candidate.py verify-image
       - name: Push the image
         id: push
@@ -489,11 +235,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Re-run failed jobs preserves old needs outputs. Query again while
-          # this workflow holds the shared release serialization lock.
-          python3 scripts/release-candidate.py freshness --tag "$GITHUB_REF_NAME" > freshness.env
+          # Ask again right before the push: a repeated run can be older than
+          # the newest release.
+          python3 scripts/release-candidate.py freshness --tag "$TAG" > freshness.env
           source freshness.env
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           image="ghcr.io/${GITHUB_REPOSITORY}"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use --driver docker-container >/dev/null
@@ -519,33 +265,12 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
-  distro-source:
-    needs: release
-    if: vars.DISTRO_SOURCE_ENABLED == 'true'
-    uses: $/.github/workflows/distro-source.yml
-    with:
-      tag: ${{ github.ref_name }}
-    secrets:
-      PACKSLIP_GPG_KEY: ${{ secrets.PACKSLIP_GPG_KEY }}
-      COPR_API_LOGIN: ${{ secrets.COPR_API_LOGIN }}
-      COPR_API_TOKEN: ${{ secrets.COPR_API_TOKEN }}
-
-  package-repositories:
-    needs: release
-    if: vars.PACKAGE_REPOSITORIES_ENABLED == 'true'
-    uses: $/.github/workflows/package-repositories.yml
-    with:
-      tag: ${{ github.ref_name }}
-    secrets:
-      PACKSLIP_GPG_KEY: ${{ secrets.PACKSLIP_GPG_KEY }}
-      CLOUDFLARE_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
-      CLOUDFLARE_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-
   # Describe an earlier release as packslip.dev. It runs from this workflow
   # file on purpose: a consumer remembers which workflow signed a project's
   # bundles, and a backfilled release must not look like a different signer.
   backfill:
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.backfill-tag != ''
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -589,7 +314,9 @@ jobs:
           PUBLISHED_AT: ${{ env.published_at }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_SECRET_ACCESS_KEY }}
-        run: scripts/describe-release.sh
+        run: |
+          scripts/describe-release.sh
+          scripts/upload-release.sh
 
   backfill-list:
     needs: backfill
@@ -600,85 +327,3 @@ jobs:
     permissions:
       contents: read
       id-token: write
-
-  # The packslip npm package, published with the version of the release it
-  # ships in. The checked-in version is a placeholder: the job stamps the tag's
-  # version before publishing. npm trusted publishing for jdx/packslip names
-  # this workflow file, so the publish step must stay here, not in a called
-  # workflow. See RELEASING.md for the one-time setup.
-  npm:
-    needs: [version, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' && github.ref_type == 'tag' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-    defaults:
-      run:
-        working-directory: packages/packslip
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26'
-          registry-url: https://registry.npmjs.org
-          package-manager-cache: false
-      - name: Publish the release's version
-        env:
-          TAG: ${{ needs.version.outputs.tag }}
-        run: |
-          set -euo pipefail
-          version="${TAG#v}"
-          # Trusted publishing needs npm 11.5.1 or newer, which Node 24 ships.
-          have="$(npm --version)"
-          if [ "$(printf '11.5.1\n%s\n' "$have" | sort -V | head -n 1)" != "11.5.1" ]; then
-            echo "npm $have is too old for trusted publishing" >&2
-            exit 1
-          fi
-          npm version "$version" --no-git-tag-version
-          npm ci
-          npm run typecheck
-          npm run build
-          npm test
-          # A failed lookup other than "not found" must stop the job, not read as
-          # an empty answer.
-          lookup() {
-            local out err
-            err="$(mktemp)"
-            if out="$(npm view "$@" 2>"$err")"; then
-              printf '%s' "$out"
-            elif grep -q 'E404' "$err"; then
-              return 0
-            else
-              cat "$err" >&2
-              return 1
-            fi
-          }
-          published="$(lookup "packslip@$version" version)"
-          if [ "$published" = "$version" ]; then
-            echo "packslip@$version is already published"
-            exit 0
-          fi
-          # A retry of an older release must not move the latest tag backwards.
-          latest="$(lookup packslip dist-tags.latest)"
-          tag=latest
-          if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
-            tag=backport
-          fi
-          npm publish --access public --tag "$tag"
-
-  comment-release-fixes:
-    needs: release
-    if: ${{ !cancelled() && needs.release.result == 'success' && github.ref_type == 'tag' }}
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: write
-      discussions: write
-    uses: jdx/workflows/.github/workflows/comment-release-fixes.yml@6134812fbb052ed02b9c46731bf032985d99c0ef # v1.4.0
-    with:
-      tag: ${{ github.ref_name }}
-      marker_prefix: packslip-fixed-in

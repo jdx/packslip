@@ -30,7 +30,7 @@ You need:
   pins no toolchain; with an older default, prefix commands with
   `RUSTUP_TOOLCHAIN=1.93.0`.
 - mise 2026.12.23+ (`min_version` in `mise.toml`).
-- Python 3.11+ for release-candidate tests and packaging, 3.9+ for the
+- Python 3.11+ for the release script's tests and packaging, 3.9+ for the
   docs scripts.
 - Node.js 20+ for the verifier and Worker tests; `packages/packslip/`
   needs 22.22.2+ on 22.x, 24.15.0+ on 24.x, or 26+.
@@ -157,9 +157,10 @@ Each command needs these Cargo features:
 ### Releases and repository automation
 
 - **Releases:** `RELEASING.md`, `.github/workflows/`,
-  `release-plz.toml`, `cliff.toml` (changelog), `communique.toml`
-  (release notes), `scripts/describe-release.sh` (packslip.dev's own
-  packslip), and `scripts/release-candidate.py` with
+  `communique.toml` (version, schedule, and release notes),
+  `scripts/prepare-release.sh`, `scripts/describe-release.sh` and
+  `scripts/upload-release.sh` (packslip.dev's own packslip),
+  `scripts/publish-crate.sh`, and `scripts/release-candidate.py` with
   `tests/release_candidate_test.py`.
 - **packslip.dev's release list:** `.github/packslip/yanked` and
   `.github/packslip/security`, read by `packslip-releases.yml`.
@@ -184,9 +185,8 @@ Each command needs these Cargo features:
 Workflows write `action/release.json` (the action's release digest map),
 `data/github.json` (the star count, refreshed each deploy; previews use
 the committed value),
-and each release's `CHANGELOG.md` section (release-plz, from merged pull
-request titles). Edit none by hand, except `CHANGELOG.md` when
-[publishing a version release-plz would not propose](RELEASING.md#publishing-a-version-release-plz-would-not-propose).
+and each release's `CHANGELOG.md` section (communique, from merged pull
+request titles). Edit none by hand.
 
 ## Change a format rule
 
@@ -480,22 +480,22 @@ directories it creates.
 | `repository-installer`, `repository-packages`, `repository-install` | APT and DNF repositories with an ephemeral key: native installs on both architectures; altered metadata, wrong key, and modified RPM rejected |
 | `verifier`, `npm-package`, `repository-worker` | Verifier on Node.js 20 and 24, npm package on 24, packslip.dev's Worker |
 | `signing` | Pushes to `main` only, which have the id-token permission: keyless and key signing, logged in Rekor, and the releases action |
-| `staged-release` | Release candidate, on release-plz's pull request |
-| `final` | Requires every job (`signing` and `staged-release` may skip); the one required check on `main` |
+| `go`, `go-conformance` | The Go module, and the Rust and Go verifiers against the same vectors |
+| `semver` | Rust API changes against `main`, which the pull request's title has to allow. After changing the title, repeat this job |
+| `final` | Requires every job (`signing` may skip on a pull request); the one required check on `main` |
 
-`packslip-go.yml` runs the Go checks on `main` and on pull requests
-touching `go/`, `statement-validity.json`, `tests/go_conformance.rs`, or
-itself. `conventional-commits.yml` checks titles separately because it
+All jobs but `signing` and `final` are in `ci-impl.yml`, which a release runs
+too, on the exact commit that it publishes. `conventional-commits.yml` checks titles separately because it
 runs on `pull_request_target`.
 
 ## Submit a pull request
 
 Pull requests are squash-merged: the title becomes the commit subject on
 `main` and the description its body, and Communiqué writes release notes
-from both. A change to a file in the Cargo package also puts the title
-in `CHANGELOG.md`. One that changes only files `Cargo.toml` excludes,
-such as the site, `go/`, `packages/`, `verifier/`, `.github/`, or this
-guide, gets no changelog line
+from both. A change to a file in the Cargo package calls for a
+release. One that changes only files `Cargo.toml` excludes, such as the
+site, `go/`, `packages/`, `verifier/`, `.github/`, or this guide, waits
+for the next one
 ([What counts toward a release](RELEASING.md#what-counts-toward-a-release)).
 
 ### Write the title
@@ -512,9 +512,8 @@ should, though CI does not check them.
 - Start the description with a lowercase letter or an acronym such as
   `CLI`; keep it concise and imperative.
 - `!` marks a breaking change. Explain it in a `BREAKING CHANGE:` footer
-  at the end of the pull request description, where release-plz and
-  Communiqué read it. In a Cargo package change, it makes the next
-  release a new major version of the CLI, library, and action
+  at the end of the pull request description, where Communiqué reads it.
+  In a Cargo package change, it makes the next release a new major version of the CLI, library, and action
   ([Major versions](RELEASING.md#major-versions)).
 - Examples: `feat(create): add archive resource metadata`,
   `fix!: reject an unsupported statement version`,
@@ -525,8 +524,8 @@ open and every edit, so `fix: Reject bad digests` fails. Reviewers check
 the imperative mood and the breaking-change explanation.
 
 A merged `fix` or `feat` title, with any scope or `!`, even outside the
-Cargo package, makes a waiting release eligible for the
-[daily auto-merge](RELEASING.md#daily-auto-merge). Give a change that
+Cargo package, makes a release due on the
+[daily schedule](RELEASING.md#daily-schedule). Give a change that
 warrants no release another type, such as `ci`, `docs`, or `chore`.
 
 ### Write the description

@@ -26,9 +26,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Called runs are already serialized by release.yml. Standalone runs share
-  # that outer lock; using it again in a called workflow would deadlock.
-  group: ${{ github.workflow == 'release' && 'release-package-repositories-child' || 'packslip-release' }}
+  # Not shared with release-plz.yml, which can wait for days in its own group.
+  # The freshness check below keeps an older release from replacing a newer one.
+  group: package-repositories
   queue: max
   cancel-in-progress: false
 

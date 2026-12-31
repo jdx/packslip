@@ -18,7 +18,7 @@ categories = ["command-line-utilities", "cryptography"]
 # files, from "/CONTRIBUTING.md" on, start with a slash that anchors each
 # at the package root, so "/assets/" leaves a nested skills/*/assets/
 # packaged.
-exclude = ["content/", "data/", "layouts/", "static/", "hugo.toml", "cloudflare/", "go/", "packages/", "verifier/", "wrangler.jsonc", ".github/", "CHANGELOG.md", "RELEASING.md", "cliff.toml", "release-plz.toml", "action/release.json", "/CONTRIBUTING.md", "/AGENTS.md", "/CLAUDE.md", "/.agents/", "/.claude/", "/.codex/", "/.entire/", "/assets/"]
+exclude = ["content/", "data/", "layouts/", "static/", "hugo.toml", "cloudflare/", "go/", "packages/", "verifier/", "wrangler.jsonc", ".github/", "CHANGELOG.md", "RELEASING.md", "communique.toml", "action/release.json", "/CONTRIBUTING.md", "/AGENTS.md", "/CLAUDE.md", "/.agents/", "/.claude/", "/.codex/", "/.entire/", "/assets/"]
 
 [package.metadata.docs.rs]
 all-features = true

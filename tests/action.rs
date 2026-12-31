@@ -170,80 +170,98 @@ fn both_actions_wire_the_optional_download_digest_to_the_installer() {
     }
 }
 
+/// A workflow of this repository, or nothing in the crate that crates.io and
+/// the distributions get, which leaves workflows out.
+fn workflow(file: &str) -> Option<Value> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(".github/workflows")
+        .join(file);
+    path.exists()
+        .then(|| serde_yaml_bw::from_str(&fs::read_to_string(path).unwrap()).unwrap())
+}
+
 #[test]
-fn release_promotions_queue_without_replacing_pending_runs() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml");
-    // Workflows are deliberately excluded from the crates.io/distro source
-    // package. Assert repository wiring where the workflow is available.
-    if !path.exists() {
+fn nothing_signs_or_publishes_a_release_before_it_is_confirmed() {
+    let Some(publish) = workflow("release-plz.yml") else {
         return;
+    };
+    let sign = workflow("release.yml").unwrap();
+    // The jobs that sign, publish, or read what they need for it. Whatever
+    // else can write or has a secret is listed below with its reason.
+    for (workflow, jobs) in [
+        (&publish, &["publish", "npm"][..]),
+        (&sign, &["notarize", "sign", "image", "backfill"][..]),
+    ] {
+        for job in jobs {
+            assert_eq!(
+                workflow["jobs"][*job]["environment"].as_str(),
+                Some("release"),
+                "{job}"
+            );
+        }
     }
-    let workflow: Value = serde_yaml_bw::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(workflow["concurrency"]["queue"].as_str(), Some("max"));
+    let unconfirmed = [
+        // Signs in to the release site and to Claude, and can publish nothing.
+        "plan", "notes", "review", // Calls release.yml, whose jobs wait themselves.
+        "sign",
+    ];
+    for (name, job) in publish["jobs"].as_mapping().unwrap() {
+        let name = name.as_str().unwrap();
+        let waits = job["environment"].as_str() == Some("release");
+        let after_publish = job["needs"].as_str() == Some("publish")
+            || job["needs"]
+                .as_sequence()
+                .is_some_and(|needs| needs.iter().any(|need| need.as_str() == Some("publish")));
+        if job["permissions"]["id-token"].as_str() == Some("write") {
+            assert!(
+                waits || after_publish || unconfirmed.contains(&name),
+                "{name} can sign without a confirmation"
+            );
+        }
+        // `needs` of a skipped or failed publish must not let one through.
+        if after_publish {
+            assert!(
+                job["if"]
+                    .as_str()
+                    .unwrap()
+                    .contains("needs.publish.result == 'success'"),
+                "{name}"
+            );
+        }
+    }
+    let build = workflow("build-release.yml").unwrap();
     assert_eq!(
-        workflow["concurrency"]["cancel-in-progress"].as_bool(),
+        build["permissions"].as_mapping().unwrap().len(),
+        1,
+        "the build runs before the confirmation"
+    );
+    assert_eq!(build["permissions"]["contents"].as_str(), Some("read"));
+    for (_, job) in build["jobs"].as_mapping().unwrap() {
+        assert!(job["permissions"].is_null());
+    }
+}
+
+#[test]
+fn waiting_releases_hold_up_nothing_else() {
+    let Some(publish) = workflow("release-plz.yml") else {
+        return;
+    };
+    // It can wait for a confirmation for weeks. The weekly repository metadata
+    // expires before that, so its group must be another one.
+    let mut groups = vec![publish["concurrency"]["group"].as_str().unwrap().to_owned()];
+    assert_eq!(
+        publish["concurrency"]["cancel-in-progress"].as_bool(),
         Some(false)
     );
-    assert!(
-        !fs::read_to_string(&path)
-            .unwrap()
-            .contains("needs.release.outputs.current-")
-    );
-    for step in workflow["jobs"]["release"]["steps"].as_sequence().unwrap() {
-        if matches!(
-            step["name"].as_str(),
-            Some("Rewrite the release body with Communiqué")
-                | Some("Publish this release's packslip")
-                | Some("Publish the release")
-        ) {
-            assert_eq!(
-                step["if"].as_str(),
-                Some("env.CANDIDATE_PUBLISHED != 'true'")
-            );
-        }
-    }
-    let release_plz_path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release-plz.yml");
-    let release_plz: Value =
-        serde_yaml_bw::from_str(&fs::read_to_string(release_plz_path).unwrap()).unwrap();
-    for name in ["release", "release-pr"] {
-        assert!(
-            release_plz["jobs"][name]["if"]
-                .as_str()
-                .unwrap()
-                .contains("github.ref == 'refs/heads/main'")
-        );
-    }
-    for step in release_plz["jobs"]["release"]["steps"]
-        .as_sequence()
-        .unwrap()
-    {
-        if step["uses"].as_str().is_some_and(|value| {
-            value.starts_with("rust-lang/crates-io-auth-action@")
-                || value.starts_with("release-plz/action@")
-        }) {
-            assert_eq!(
-                step["if"].as_str(),
-                Some("steps.gate.outputs.publish == 'true'")
-            );
-        }
-    }
     for (file, jobs) in [
         ("distro-source.yml", vec!["ppa", "copr"]),
         ("package-repositories.yml", vec!["publish"]),
     ] {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".github/workflows")
-            .join(file);
-        let guarded: Value = serde_yaml_bw::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let guarded = workflow(file).unwrap();
         assert_eq!(guarded["concurrency"]["queue"].as_str(), Some("max"));
-        assert!(
-            guarded["concurrency"]["group"]
-                .as_str()
-                .unwrap()
-                .contains("packslip-release")
-        );
+        let group = guarded["concurrency"]["group"].as_str().unwrap().to_owned();
+        assert!(!groups.contains(&group), "{group}");
+        groups.push(group);
         for job in jobs {
             let steps = guarded["jobs"][job]["steps"].as_sequence().unwrap();
             let guard = steps
@@ -267,12 +285,9 @@ fn release_promotions_queue_without_replacing_pending_runs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn old_release_recovery_never_pushes_moving_image_aliases() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/release.yml");
-    if !path.exists() {
+    let Some(workflow) = workflow("release.yml") else {
         return;
-    }
-    let workflow: Value = serde_yaml_bw::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    };
     let step = workflow["jobs"]["image"]["steps"]
         .as_sequence()
         .unwrap()
@@ -338,7 +353,7 @@ fn old_release_recovery_never_pushes_moving_image_aliases() {
             .current_dir(root)
             .env("PATH", std::env::join_paths(paths).unwrap())
             .env("GH_TOKEN", "credential-free-fixture")
-            .env("GITHUB_REF_NAME", "v1.6.0")
+            .env("TAG", "v1.6.0")
             .env("GITHUB_REPOSITORY", "jdx/packslip")
             .env("GITHUB_ACTOR", "fixture")
             .env("GITHUB_OUTPUT", root.join("output"))
@@ -369,7 +384,7 @@ fn old_release_recovery_never_pushes_moving_image_aliases() {
 
 #[cfg(target_os = "linux")]
 fn run_install(expected_digest: Option<&str>, version_override: &str) -> std::process::Output {
-    run_install_fixture(expected_digest, version_override, None, true)
+    run_install_fixture(expected_digest, version_override, None, Some(2))
 }
 
 #[cfg(target_os = "linux")]
@@ -377,7 +392,7 @@ fn run_install_fixture(
     expected_digest: Option<&str>,
     version_override: &str,
     lock_digest: Option<&str>,
-    write_lock: bool,
+    lock_schema: Option<u8>,
 ) -> std::process::Output {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -432,9 +447,9 @@ fn run_install_fixture(
         format!("[package]\nversion = \"{version}\"\n"),
     )
     .unwrap();
-    if write_lock {
+    if let Some(schema) = lock_schema {
         let metadata = serde_json::json!({
-            "schema": 1, "version": version, "source_commit": "a".repeat(40),
+            "schema": schema, "version": version, "source_commit": "a".repeat(40),
             "assets": {asset.clone(): {"sha256": lock_digest.unwrap_or(&actual)}}
         });
         fs::write(
@@ -501,31 +516,53 @@ fn install_rejects_a_tampered_pinned_archive_before_provenance_or_execution() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn default_uses_internal_digest_and_actual_candidate_provenance() {
-    let accepted = run_install(Some(""), "");
-    assert!(
-        accepted.status.success(),
-        "{}",
-        String::from_utf8_lossy(&accepted.stderr)
-    );
-    assert!(String::from_utf8_lossy(&accepted.stdout).contains("invoked"));
-    let pinned = run_install(None, "");
-    assert!(pinned.status.success());
-    let output = String::from_utf8_lossy(&accepted.stdout);
-    assert!(output.contains("--source-digest aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
-    assert!(output.contains("--source-ref refs/heads/release-plz"));
-    assert!(output.contains("--signer-digest aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
-    assert!(output.contains("--signer-workflow jdx/packslip/.github/workflows/release.yml"));
-    assert!(output.contains("--deny-self-hosted-runners"));
+fn default_uses_internal_digest_and_the_provenance_of_its_release() {
+    let commit = "a".repeat(40);
+    let older = [
+        "--source-ref refs/heads/release-plz".to_owned(),
+        format!("--source-digest {commit}"),
+        format!("--signer-digest {commit}"),
+    ];
+    // Releases up to 1.13 were signed on another branch, and an action pinned
+    // to one of them, or main before the next release, has their digest map.
+    for (schema, expected, unexpected) in [
+        (1, &older[..], &["refs/heads/main".to_owned()][..]),
+        (
+            2,
+            &["--source-ref refs/heads/main".to_owned()][..],
+            &older[..],
+        ),
+    ] {
+        let accepted = run_install_fixture(Some(""), "", None, Some(schema));
+        assert!(
+            accepted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&accepted.stderr)
+        );
+        let output = String::from_utf8_lossy(&accepted.stdout);
+        assert!(output.contains("invoked"));
+        assert!(output.contains("--signer-workflow jdx/packslip/.github/workflows/release.yml"));
+        assert!(output.contains("--deny-self-hosted-runners"));
+        for flag in expected {
+            assert!(output.contains(flag), "schema {schema}: {output}");
+        }
+        for flag in unexpected {
+            assert!(!output.contains(flag), "schema {schema}: {output}");
+        }
+    }
+    assert!(run_install(None, "").status.success());
+    let unknown = run_install_fixture(Some(""), "", None, Some(3));
+    assert!(!unknown.status.success());
+    assert!(!String::from_utf8_lossy(&unknown.stdout).contains("invoked"));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn default_rejects_missing_lock_and_tampered_bytes_before_attesting() {
-    let missing = run_install_fixture(Some(""), "", None, false);
+    let missing = run_install_fixture(Some(""), "", None, None);
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no release digest map"));
-    let tampered = run_install_fixture(Some(""), "", Some(&"0".repeat(64)), true);
+    let tampered = run_install_fixture(Some(""), "", Some(&"0".repeat(64)), Some(2));
     assert!(!tampered.status.success());
     assert!(String::from_utf8_lossy(&tampered.stderr).contains("SHA-256 mismatch"));
     assert!(!String::from_utf8_lossy(&tampered.stdout).contains("attested"));
