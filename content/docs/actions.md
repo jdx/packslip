@@ -268,6 +268,6 @@ macOS and self-hosted runners for these:
 | --- | --- |
 | `bash` 4.4 or later | Every step; macOS's own `/bin/bash` 3.2 is too old. |
 | GitHub CLI (`gh`) 2.68.0 or later | Installing and verifying packslip, downloading assets, and uploading the bundle. An older `gh` fails the default CLI's provenance check. |
-| `tar` with xz support, or `unzip` on Windows | Unpacking the CLI. |
+| `tar` with xz support | Unpacking the CLI. On Windows, the action uses the `tar.exe` in `System32` instead, which Windows 10 version 1803, Windows Server 2019, and later include. |
 | `sha256sum` | Linking provenance by digest and checking the CLI download; `shasum` also works for the download. |
 | `jq` | Reading the digest map, and in the releases action each bundle's tag. |

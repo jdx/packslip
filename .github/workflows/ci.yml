@@ -587,6 +587,48 @@ jobs:
           & "$env:SystemRoot\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File installer/test.ps1 -Dir work -Template installer/install.ps1 -Asset $env:ASSET
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  # The actions' own install of the CLI on Windows, from the latest release's
+  # archive. That release's version and digest map stand in for this
+  # checkout's, which name an unpublished release on the release pull request.
+  action-install-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install packslip as the actions do
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKSLIP_VERSION: ""
+          PACKSLIP_SHA256: ""
+          PACKSLIP_PATH: ""
+        run: |
+          set -euo pipefail
+          tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          export PACKSLIP_ACTION_ROOT="$RUNNER_TEMP/action-root"
+          mkdir -p "$PACKSLIP_ACTION_ROOT/action"
+          for file in Cargo.toml action/release.json; do
+            gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/$GITHUB_REPOSITORY/contents/$file?ref=$tag" >"$PACKSLIP_ACTION_ROOT/$file"
+          done
+          bash scripts/install-packslip.sh
+          echo "EXPECTED=packslip ${tag#v}" >>"$GITHUB_ENV"
+      - name: Run it from PATH
+        run: |
+          set -euo pipefail
+          test "$(command -v packslip)" -ef "$RUNNER_TEMP/packslip-bin/packslip.exe"
+          version=$(packslip version | tr -d '\r')
+          echo "$version"
+          test "$version" = "$EXPECTED"
+
   # The container image, built as release.yml builds it but from the latest
   # release's archives: both platforms to an archive, then the amd64 image
   # loaded, run, and copied into an image that has nothing else.
@@ -638,6 +680,7 @@ jobs:
   # instead of N.
   final:
     needs:
+      - action-install-windows
       - image
       - installer
       - installer-windows
