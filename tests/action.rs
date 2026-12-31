@@ -7,6 +7,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 fn run_create(commit: Option<&str>) -> Vec<String> {
+    run_create_with(commit, "false", "dist/tool-linux-x64.tar.xz")
+}
+
+/// Run the create step for one collected artifact, a path relative to the
+/// job's directory, and return the arguments the CLI got.
+fn run_create_with(commit: Option<&str>, attest: &str, artifact: &str) -> Vec<String> {
     let action: Value = serde_yaml_bw::from_str(include_str!("../action.yml")).unwrap();
     let create = action["runs"]["steps"]
         .as_sequence()
@@ -23,7 +29,10 @@ fn run_create(commit: Option<&str>) -> Vec<String> {
     )
     .unwrap();
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(root.join("packslip-files"), "dist/tool-linux-x64.tar.xz\n").unwrap();
+    let file = root.join(artifact);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "hello").unwrap();
+    fs::write(root.join("packslip-files"), format!("{artifact}\n")).unwrap();
 
     let mut command = Command::new("bash");
     command
@@ -49,7 +58,7 @@ fn run_create(commit: Option<&str>) -> Vec<String> {
                 "commit" => commit,
                 "tag" => Some("v1.2.3"),
                 "out" => Some("out"),
-                "attest" => Some("false"),
+                "attest" => Some(attest),
                 _ => None,
             };
             supplied
@@ -113,6 +122,28 @@ fn override_is_one_literal_argument_not_shell_code() {
     // The real CLI validates commits; the action must pass this literally.
     let commit = "$(exit 77) two words";
     assert_eq!(value_after(&run_create(Some(commit)), "--commit"), commit);
+}
+
+/// `sha256sum` starts its line with a backslash when the file name it was
+/// given has one, as every path under RUNNER_TEMP does on Windows.
+#[cfg(target_os = "linux")]
+#[test]
+fn provenance_link_has_the_bare_digest_for_a_path_with_a_backslash() {
+    for artifact in [
+        "dist/tool-windows-x64.zip",
+        r"D:\a\_temp/packslip-download.abc123/tool-windows-x64.zip",
+    ] {
+        for attest in ["true", "link"] {
+            let args = run_create_with(None, attest, artifact);
+            assert_eq!(
+                value_after(&args, "--provenance"),
+                "tool-windows-x64.zip=https://api.github.com/repos/owner/tool/attestations/\
+                 sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                "{artifact}"
+            );
+            assert_eq!(args.last().unwrap(), artifact);
+        }
+    }
 }
 
 #[test]
