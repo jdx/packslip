@@ -44,6 +44,7 @@ else
   esac
   if [ "$os" = windows ]; then ext=zip; else ext=tar.xz; fi
   asset="packslip-v${version}-${os}-${arch}.${ext}"
+  schema=""
   source_commit=""
   expected="${PACKSLIP_SHA256:-}"
   if [ -n "$expected" ] && ! [[ "$expected" =~ ^[0-9a-f]{64}$ ]]; then
@@ -52,11 +53,12 @@ else
   fi
   if [ -z "${PACKSLIP_VERSION:-}" ]; then
     # These hashes are in the pinned action checkout, never fetched alongside
-    # mutable release assets. The release PR committed them before its tag.
+    # mutable release assets. They were committed before the release was tagged.
     lock="${PACKSLIP_ACTION_ROOT}/action/release.json"
     [ -f "$lock" ] || { echo "the action checkout has no release digest map; use a published action commit" >&2; exit 1; }
     pinned="$(jq -er --arg version "$version" --arg asset "$asset" \
-      'select(.schema == 1 and .version == $version) | .assets[$asset].sha256 | select(type == "string")' "$lock")"
+      'select((.schema == 1 or .schema == 2) and .version == $version) | .assets[$asset].sha256 | select(type == "string")' "$lock")"
+    schema="$(jq -er .schema "$lock")"
     source_commit="$(jq -er '.source_commit | select(type == "string")' "$lock")"
     [[ "$pinned" =~ ^[0-9a-f]{64}$ ]] && [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]] || {
       echo "invalid internal release digest or source commit" >&2; exit 1;
@@ -95,11 +97,18 @@ else
   fi
   # The archive was built by jdx/packslip's release workflow; check that before running it.
   policy=()
-  if [ -n "$source_commit" ]; then
-    policy=(--source-digest "$source_commit" --source-ref refs/heads/release-plz
-      --signer-workflow jdx/packslip/.github/workflows/release.yml
-      --signer-digest "$source_commit" --deny-self-hosted-runners)
+  if [ -n "$schema" ]; then
+    policy=(--signer-workflow jdx/packslip/.github/workflows/release.yml --deny-self-hosted-runners)
   fi
+  case "$schema" in
+    "") ;; # packslip-version has no digest map
+    # Built and signed by a push to the branch release-plz, up to 1.13.
+    1) policy+=(--source-ref refs/heads/release-plz --source-digest "$source_commit" --signer-digest "$source_commit") ;;
+    # Signed by a run on main. The provenance names main's commit then, not the
+    # release's, and the digest above is what ties the archive to this checkout.
+    2) policy+=(--source-ref refs/heads/main) ;;
+    *) echo "unknown release digest map" >&2; exit 1 ;;
+  esac
   gh attestation verify "$dir/$asset" -R jdx/packslip "${policy[@]}"
   if [ "$ext" = zip ]; then
     # Windows' own tar reads zip files. It is named by path because Git Bash

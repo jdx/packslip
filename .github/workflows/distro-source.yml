@@ -24,7 +24,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow == 'release' && 'release-distro-source-child' || 'packslip-release' }}
+  # Not shared with release-plz.yml, which can wait for days in its own group.
+  # The freshness check below keeps an older release from replacing a newer one.
+  group: distro-source
   queue: max
   cancel-in-progress: false
 

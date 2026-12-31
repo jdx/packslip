@@ -2,7 +2,7 @@ name: packslip-releases
 
 # packslip.dev is a project on its own domain, so its release list is the
 # release index: consumers see the releases it names and nothing else, and
-# refuse it once it expires. release.yml calls this after each release; the
+# refuse it once it expires. release-plz.yml calls this after each release; the
 # schedule re-signs it before the 30-day validity runs out.
 #
 # Every run rebuilds the list from scratch, so withdrawals and security
@@ -46,11 +46,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      # The checkout above is the ref that triggered the run, which the
-      # action needs to be the version released with. For a post-release run
-      # that is the tag, cut before a withdrawal merged during the release
-      # build, and for a dispatch from a branch it can be older still, so
-      # the withdrawals come from main instead.
+      # The checkout above is the commit that the run started from. A release
+      # can wait for days before it gets here, and a withdrawal may have been
+      # merged since. So the withdrawals come from the newest main instead.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main

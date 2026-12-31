@@ -1,0 +1,63 @@
+# Starts a release from the newest commit on main that passed CI, on a branch of
+# its own, and then release-plz.yml, which builds, tests, publishes and merges it
+# back. See RELEASING.md.
+name: start-release
+
+on:
+  schedule:
+    # Every day, but only if a release is due. communique.toml says when.
+    - cron: "0 10 * * *"
+  # By hand, a release starts whenever the crate has changed.
+  workflow_dispatch:
+    inputs:
+      replace:
+        description: Replace an unpublished release even if its checks passed
+        type: boolean
+        default: false
+      dry-run:
+        description: Only show what would happen
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: start-release
+  cancel-in-progress: false
+
+env:
+  # The version is set in a temporary checkout, where mbx has nothing to reuse.
+  MBX_DISABLE: "1"
+
+jobs:
+  start:
+    if: github.repository == 'jdx/packslip' && github.ref == 'refs/heads/main'
+    # Shared with publishing, so that a release isn't replaced while it goes out.
+    concurrency:
+      group: release-branch
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write # starts release-plz.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # `mise run render` needs its tools.
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          min_version: 2026.12.23
+          cache: false
+      # GitHub starts no workflows for what the built-in token pushes, so CI
+      # wouldn't run on the release pull request.
+      - uses: jdx/communique/release-start@f15a0595252d3ef3b58cf1c48d82680421cc0917 # v1.19.0
+        with:
+          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
+          replace: ${{ inputs.replace || false }}
+          dry-run: ${{ inputs.dry-run || false }}
+          if-due: ${{ github.event_name == 'schedule' }}
+          publish-workflow: release-plz.yml

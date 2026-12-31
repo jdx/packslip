@@ -1,0 +1,207 @@
+# Builds the files of a release from the commit that communique made, before
+# anything is confirmed. release-plz.yml calls it, commits the digests of the
+# files, and lets release.yml sign them after the confirmation.
+#
+# No job here can sign for this repository or publish. Dependencies run their
+# build scripts here.
+name: build-release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag of the release, such as v1.2.3
+        type: string
+        required: true
+      commit:
+        description: Full hash of the commit to build
+        type: string
+        required: true
+    secrets:
+      CERTIFICATES_P12:
+        required: true
+      CERTIFICATES_P12_PASS:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            asset: linux-x64
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            asset: linux-arm64
+          # macOS is arm64 only. Every Mac Apple sells runs Apple silicon,
+          # so an x64 build would be a second signed and notarized artifact
+          # serving a shrinking audience. Intel Macs get no prebuilt
+          # packslip: Rosetta 2 runs x86_64 code on Apple silicon, not arm64
+          # code on Intel, so they build from source
+          # (see scripts/install-packslip.sh).
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            asset: darwin-arm64
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            asset: windows-x64
+          # Built natively rather than cross-compiled from the x64 image:
+          # aws-lc-sys compiles C and assembly for the host toolchain, and
+          # arranging an ARM64 MSVC cross-build is more moving parts than a
+          # runner that is already the target.
+          - target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            asset: windows-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      # The runner image ships a stable toolchain; only the cross-compiled
+      # targets have to be added to it.
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          lookup-only: true
+          key: ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          # aws-lc-sys (rustls' crypto) builds C on every target: point cc
+          # at musl-gcc for the musl targets and use prebuilt NASM objects
+          # on Windows. Leave RUSTFLAGS unset: it would replace the static
+          # C runtime that .cargo/config.toml gives the Windows builds.
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+      # Only now, so that no build script of a dependency runs next to the
+      # Developer ID certificate.
+      - if: contains(matrix.target, 'apple')
+        uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
+        with:
+          p12-file-base64: ${{ secrets.CERTIFICATES_P12 }}
+          p12-password: ${{ secrets.CERTIFICATES_P12_PASS }}
+      # The digests of the finished files are in the commit that is confirmed, so
+      # this signature can't wait for the confirmation. Notarizing doesn't change
+      # the file, so release.yml does it afterwards. The notary service requires
+      # --options runtime and --timestamp.
+      - name: Sign the macOS binary
+        if: contains(matrix.target, 'apple')
+        shell: bash
+        env:
+          BINARY: target/${{ matrix.target }}/release/packslip
+        run: |
+          set -euo pipefail
+          codesign -f --options runtime --timestamp --prefix dev.jdx. \
+            -s "Developer ID Application: Jeffrey Dickey (4993Y37DX6)" "$BINARY"
+          codesign --verify --strict --verbose=2 "$BINARY"
+      - name: Package
+        shell: bash
+        env:
+          PACKAGE_TARGET: ${{ matrix.target }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          name="packslip-v${version}-${{ matrix.asset }}"
+          mkdir -p "dist/$name"
+          if [[ "$PACKAGE_TARGET" == *windows* ]]; then
+            cp "target/${{ matrix.target }}/release/packslip.exe" "dist/$name/"
+            (cd dist && 7z a -bd "$name.zip" "$name" >/dev/null)
+          else
+            cp "target/${{ matrix.target }}/release/packslip" "dist/$name/"
+            tar -C dist -cJf "dist/$name.tar.xz" "$name"
+          fi
+          rm -r "dist/$name"
+          # The executable alone too, which installer/install.sh and
+          # install.ps1 download: many container images cannot unpack
+          # .tar.xz, and some have no tar at all.
+          if [[ "$PACKAGE_TARGET" == *windows* ]]; then
+            cp "target/${{ matrix.target }}/release/packslip.exe" "dist/$name.exe"
+          else
+            cp "target/${{ matrix.target }}/release/packslip" "dist/$name"
+          fi
+          ls -la dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.asset }}
+          path: dist/*
+          if-no-files-found: error
+          overwrite: true
+
+  collect:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: dist
+          merge-multiple: true
+      - name: Install completion syntax checkers
+        timeout-minutes: 5
+        run: |
+          if [[ -f /etc/apt/apt-mirrors.txt ]]; then
+            sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/apt-mirrors.txt
+          fi
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y zsh fish
+          # Hosted runners include PowerShell; Namespace images have its signed apt repository.
+          if ! command -v pwsh >/dev/null 2>&1; then
+            sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y powershell
+          fi
+      - name: Generate the CLI resources
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          tar -xJf "dist/packslip-${RELEASE_TAG}-linux-x64.tar.xz" --strip-components=1 -C bin
+          bin/packslip usage > dist/packslip.usage.kdl
+          cp packslip.1 dist/packslip.1
+          test -s dist/packslip.1
+          for shell in bash zsh fish powershell; do
+            bin/packslip completion "$shell" > "dist/packslip.$shell"
+            test -s "dist/packslip.$shell"
+            grep -Fq '__complete_word__' "dist/packslip.$shell"
+            bin/packslip __complete_word__ --shell "$shell" --line 'packslip ver' | grep -F -- 'verify' >/dev/null
+          done
+          bash -n dist/packslip.bash
+          zsh -n dist/packslip.zsh
+          fish --no-execute dist/packslip.fish
+          cat > completion-syntax-check.ps1 <<'POWERSHELL'
+          $ErrorActionPreference = 'Stop'
+          foreach ($script in Get-ChildItem -LiteralPath "dist" -Filter '*.powershell') {
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$null, [ref]$parseErrors)
+            if ($parseErrors.Count) { $parseErrors | Write-Error; exit 1 }
+          }
+          POWERSHELL
+          pwsh -NoProfile -NonInteractive -File completion-syntax-check.ps1
+      # They are release files like the others: attested, attached to the
+      # release, and copied to R2 for packslip.sh.
+      - name: Write the install scripts
+        run: installer/render.sh "${RELEASE_TAG#v}" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 35 # a release can wait 30 days for its confirmation
