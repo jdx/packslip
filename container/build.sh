@@ -44,7 +44,8 @@ cp "$arm64" "$context/packslip-arm64"
 chmod 755 "$context/packslip-amd64" "$context/packslip-arm64"
 
 platforms=${PLATFORMS:-linux/amd64,linux/arm64}
-revision=${GITHUB_SHA:-$(git -C "$here" rev-parse HEAD)}
+# Not GITHUB_SHA: a release runs on main, but checks out its own commit.
+revision=$(git -C "$here" rev-parse HEAD)
 args=()
 for pair in \
   "title=packslip" \

@@ -237,7 +237,7 @@ fn nothing_signs_or_publishes_a_release_before_it_is_confirmed() {
     );
     assert_eq!(build["permissions"]["contents"].as_str(), Some("read"));
     for (_, job) in build["jobs"].as_mapping().unwrap() {
-        assert!(job["permissions"].as_mapping().is_none());
+        assert!(job["permissions"].is_null());
     }
 }
 

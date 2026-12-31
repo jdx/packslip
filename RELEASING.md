@@ -631,7 +631,7 @@ configuration must publish within two days:
 3. Set the secrets and variables, and
    [confine the package credentials](#confine-the-package-credentials).
 4. Dispatch `distro-source.yml` for a published tag
-   ([A publishing job failed](#a-publishing-job-failed)).
+   ([A job after publishing failed](#a-job-after-publishing-failed)).
 
 `distro-source.yml` hands its publication jobs credentials only after it
 prepares the source packages offline. It versions the Debian source
