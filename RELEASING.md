@@ -600,8 +600,9 @@ secret).
   with it.
 - **`RELEASE_PLZ_RELEASE=true`** (variable): enables the `release` job;
   without it, merging publishes nothing.
-- **`ANTHROPIC_API_KEY`**: for Communiqué's release notes; without it, the
-  candidate body stays.
+- **`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`** (variables):
+  sign in to Claude through GitHub OIDC for Communiqué's release notes; without
+  them, the candidate body stays.
 - **`CERTIFICATES_P12`, `CERTIFICATES_P12_PASS`**: the base64 Developer ID
   Application certificate and export password the other jdx.dev CLIs use;
   macOS signing fails without them.
