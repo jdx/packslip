@@ -78,10 +78,12 @@ else
     exit 1
   fi
   if [ -n "$expected" ]; then
+    # Read from stdin: given a name with a backslash in it, as RUNNER_TEMP has
+    # on Windows, these tools start the line with one, before the digest.
     if command -v sha256sum >/dev/null 2>&1; then
-      actual="$(sha256sum "$dir/$asset" | awk '{print $1}')"
+      actual="$(sha256sum <"$dir/$asset" | awk '{print $1}')"
     elif command -v shasum >/dev/null 2>&1; then
-      actual="$(shasum -a 256 "$dir/$asset" | awk '{print $1}')"
+      actual="$(shasum -a 256 <"$dir/$asset" | awk '{print $1}')"
     else
       echo "packslip-sha256 was set but neither sha256sum nor shasum is available" >&2
       exit 1
@@ -100,8 +102,9 @@ else
   fi
   gh attestation verify "$dir/$asset" -R jdx/packslip "${policy[@]}"
   if [ "$ext" = zip ]; then
-    # -j drops the archive's directory so the executable lands in $dir.
-    (cd "$dir" && unzip -ojq "$asset")
+    # Windows' own tar reads zip files. It is named by path because Git Bash
+    # puts GNU tar, which does not, first; unzip is missing on some runners.
+    (cd "$dir" && "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$asset" --strip-components=1)
   else
     tar -xJf "$dir/$asset" -C "$dir" --strip-components=1
   fi
