@@ -12,7 +12,7 @@ Verify a release bundle or release list, and downloaded files
 
 Check the signature, the transparency log entry, and the statement. Each --artifact file is checked against its signed digest, and an artifact also against its signed size. Nothing is downloaded.
 
-A github.com or gitlab.com project's name sets the policy. It requires the forge's issuer and a certificate whose source repository is the project's, or, if the certificate records none, a signer that is a workflow of the project's repository. A reusable workflow the project calls may therefore sign. --issuer, --identity, and --identity-prefix narrow that policy and never replace it. A domain project, one named after a host such as mytool.example.com, has no such policy, so pass --issuer with --identity, --identity-prefix, --source-repository, or --pin. --pubkey verifies a key-signed release instead. --source-repository and --pin add checks, and --allow-other-repository accepts a signer outside the project's repository, such as a repackager's.
+A github.com or gitlab.com project's name sets the policy. It requires the forge's issuer and a certificate whose source repository is the project's, or, if the certificate records none, a signer that is a workflow of the project's repository. A reusable workflow the project calls may therefore sign. --issuer, --identity, and --identity-prefix narrow that policy and never replace it. A domain project, one named after a host such as mytool.example.com, has no such policy, so pass --issuer with --identity, --identity-prefix, --source-repository, or --pin. --pubkey verifies a key-signed release instead. --source-repository, --environment, and --pin add checks, and --allow-other-repository accepts a signer outside the project's repository, such as a repackager's.
 
 Then check that the verified project and version are the ones you meant. A release list's expiry and sequence are not checked. See https://packslip.dev/docs/verifying/
 
@@ -39,6 +39,9 @@ Then check that the verified project and version are the ones you meant. A relea
 - **`--source-repository <SOURCE_REPOSITORY>`** — Require the certificate to record this source repository, such as https://github.com/owner/repo, whichever workflow signed
 
   Unlike an identity prefix of the repository, it also matches a reusable workflow of another repository that the repository's run called. A GitHub or GitLab repository name in it matches in any case. Needs --issuer. Conflicts with --identity and --identity-prefix.
+- **`--environment <ENVIRONMENT>`** — Require the certificate to record this deployment environment, such as release: the GitHub or GitLab environment of the CI job that signed
+
+  The name matches exactly. Any repository can have an environment of the same name, so for a domain project also name the repository with --source-repository, --identity, or --identity-prefix. Conflicts with --pubkey.
 - **`--pin <PIN>`** — Require this signer fingerprint (ps1_...), as `packslip pin` prints it
 - **`--allow-other-repository`** — Accept a keyless signer outside the project's repository, such as a repackager's
 

@@ -118,6 +118,28 @@ project's derived policy already requires its repository. When another
 repository's reusable workflow signs its releases, a prefix of the project
 refuses them, so use `--source-repository` or no trust flags.
 
+### Require a deployment environment
+
+A vendor can put the job that signs behind a GitHub or GitLab environment,
+which can require an approval or limit the branches that reach it. The
+certificate then records the environment's name. To accept only releases
+signed in the environment `release`:
+
+```sh
+packslip verify packslip.sigstore.json \
+  --environment release \
+  --artifact mytool-X.Y.Z-linux-x64.tar.gz
+```
+
+- The name matches exactly, including its letter case.
+- A release signed outside any environment is refused, so a vendor's
+  releases from before it used the environment fail this check.
+- Any repository can have an environment of the same name. For a domain
+  project, also name the repository with `--source-repository` and
+  `--issuer`.
+- The certificate records the environment's name, not its rules. Whether
+  the environment requires an approval is up to the vendor.
+
 ## Pin a signer with its fingerprint
 
 A signer fingerprint (`ps1_` and 26 characters) names the signing

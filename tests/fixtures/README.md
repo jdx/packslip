@@ -81,8 +81,8 @@ add a table row and a rebuild section with its recipe and toolchain.
 
 ## Release bundles
 
-The two bundles test verification and repository identity. GitHub
-Actions release workflows signed both keylessly, each with a Rekor
+The three bundles test verification and signer identity. GitHub
+Actions release workflows signed them keylessly, each with a Rekor
 `dsse` 0.0.1 log entry. Tests verify them offline against the embedded
 trusted root. Never regenerate, re-sign, or edit them; tests depend on
 their exact certificates, log entries, and fingerprints. A change that
@@ -126,6 +126,18 @@ project, and that `pin` prints `ps1_xfjx4bjm6cpir2jd2yovxlyqxm`.
 `--identity-prefix https://github.com/suzuki-shunsuke/mkghtag/` still
 refuses it, as does a `--source-repository` naming go-release-workflow.
 
+### `communique-v1.19.0.sigstore.json`
+
+This is the packslip jdx/communique published with its v1.19.0 release,
+signed by
+`https://github.com/jdx/communique/.github/workflows/release.yml@refs/heads/main`
+(repository ID 1155542902, owner ID 216188). Its certificate records the
+deployment environment `release`.
+
+`tests/cli.rs` checks that `packslip verify --environment release` accepts
+it and that another environment name is refused. Its signer fingerprint is
+`ps1_bq4sb66nstwlhkfmdisfibh52u`.
+
 ### Check a bundle against its release
 
 From `tests/fixtures/`, download each release asset onto its committed
@@ -134,19 +146,21 @@ path and compare the hashes with the table:
 ```sh
 gh release download v2.3.0 --repo jdx/hk --pattern packslip.sigstore.json --output hk-v2.3.0.sigstore.json --clobber
 gh release download v0.1.14-10 --repo suzuki-shunsuke/mkghtag --pattern packslip.sigstore.json --output mkghtag-v0.1.14-10.sigstore.json --clobber
-sha256sum hk-v2.3.0.sigstore.json mkghtag-v0.1.14-10.sigstore.json
+gh release download v1.19.0 --repo jdx/communique --pattern packslip.sigstore.json --output communique-v1.19.0.sigstore.json --clobber
+sha256sum hk-v2.3.0.sigstore.json mkghtag-v0.1.14-10.sigstore.json communique-v1.19.0.sigstore.json
 ```
 
 | File | Bytes | SHA-256 |
 | --- | --- | --- |
 | `hk-v2.3.0.sigstore.json` | 20395 | `e613bc35013a998825ca9a7e9fe5f72303cfb658c8626f3aeb0c818d2209d8db` |
 | `mkghtag-v0.1.14-10.sigstore.json` | 17536 | `7a9d4a665e9d24f924cf1365352ef99c7ad6d928c96740ac2936393cb0686d11` |
+| `communique-v1.19.0.sigstore.json` | 21161 | `da104672dfdb074fb62f31de728118cf63f8337d276efc30e4542213703c4112` |
 
 If a hash differs, the asset changed. Restore the committed record from
 the repository root; this also repairs a damaged staged copy:
 
 ```sh
-git restore --source=HEAD --staged --worktree tests/fixtures/hk-v2.3.0.sigstore.json tests/fixtures/mkghtag-v0.1.14-10.sigstore.json
+git restore --source=HEAD --staged --worktree tests/fixtures/hk-v2.3.0.sigstore.json tests/fixtures/mkghtag-v0.1.14-10.sigstore.json tests/fixtures/communique-v1.19.0.sigstore.json
 ```
 
 ### Add a bundle

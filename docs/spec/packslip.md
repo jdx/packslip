@@ -2544,6 +2544,10 @@ Supply the expected public key with `--pubkey`, or the expected identity
 certificate to record the expected repository as its source, whichever
 workflow signed.
 
+`--environment` adds a check to any of these keyless policies: the
+certificate's Deployment Environment extension
+(`1.3.6.1.4.1.57264.1.23`) must equal the given name.
+
 What the identity flags check depends on the project:
 
 - **GitHub or GitLab project.** Identity flags narrow the policy rather
@@ -2595,6 +2599,7 @@ reference library exposes these operations:
 | Operation | What it does | Section |
 | --- | --- | --- |
 | `sigstore::source_repository` | Reads the Source Repository extensions from a bundle's signing certificate. | [Repository identity and renames](#repository-identity-and-renames) |
+| `sigstore::deployment_environment` | Reads the Deployment Environment extension from a bundle's signing certificate. | [Verifying a bundle](#verifying-a-bundle) |
 | `forge::check_source` | Classifies a release into the repository identity cases. | [Repository identity and renames](#repository-identity-and-renames) |
 | `verify_forge` | Verifies a bundle and classifies it into those cases in one call. | [Repository identity and renames](#repository-identity-and-renames) |
 | `forge::same_workflow` | Compares two signers a consumer recorded, with the repository ID recorded alongside each, for consumer rule 3 when no release is at hand. | [Rule 3: Enforce no-downgrade](#rule-3-enforce-no-downgrade) |

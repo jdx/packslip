@@ -62,6 +62,11 @@ fn verify_reports_the_signing_repository_ids() {
     );
 }
 
+/// communique 1.19.0, signed by a job in the environment `release`.
+const COMMUNIQUE_BUNDLE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/communique-v1.19.0.sigstore.json"
+);
 const HK_BUNDLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/hk-v2.3.0.sigstore.json"
@@ -157,6 +162,58 @@ fn a_release_signed_through_another_repositorys_reusable_workflow_verifies_witho
         err.contains("source repository is https://github.com/suzuki-shunsuke/mkghtag"),
         "{err}"
     );
+}
+
+#[test]
+fn verify_environment_goes_by_the_environment_the_certificate_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    // communique 1.19.0 was signed by a job in the environment `release`.
+    let (code, _, err) = packslip(
+        d,
+        &["verify", COMMUNIQUE_BUNDLE, "--environment", "release"],
+    );
+    assert_eq!(code, 0, "{err}");
+
+    // Another name is refused, and so is this one in another case.
+    for environment in ["production", "Release", ""] {
+        let (code, _, err) = packslip(
+            d,
+            &["verify", COMMUNIQUE_BUNDLE, "--environment", environment],
+        );
+        assert_eq!(code, 1, "{environment}: {err}");
+        assert!(
+            err.contains(&format!(
+                "deployment environment is release, expected {environment}"
+            )),
+            "{err}"
+        );
+    }
+
+    // hk 2.3.0 was signed without one: it verifies until one is required.
+    let (code, _, err) = packslip(d, &["verify", HK_BUNDLE]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = packslip(d, &["verify", HK_BUNDLE, "--environment", "release"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("records no deployment environment, expected release"),
+        "{err}"
+    );
+
+    // A key has no environment to check.
+    let (code, _, err) = packslip(
+        d,
+        &[
+            "verify",
+            COMMUNIQUE_BUNDLE,
+            "--pubkey",
+            "release.pub",
+            "--environment",
+            "release",
+        ],
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("a key has none"), "{err}");
 }
 
 #[test]
