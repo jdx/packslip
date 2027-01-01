@@ -538,7 +538,7 @@ jobs:
       pull-requests: read
       issues: write
       discussions: write
-    uses: jdx/workflows/.github/workflows/comment-release-fixes.yml@bbae02877049ac73d093114f474f6889616a3a7c # v1.6.0
+    uses: jdx/workflows/.github/workflows/comment-release-fixes.yml@v1
     with:
       tag: ${{ needs.plan.outputs.tag }}
       marker_prefix: packslip-fixed-in
