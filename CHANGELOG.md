@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.1](https://github.com/jdx/packslip/compare/v1.13.0...v1.13.1) - 2027-01-01
+
+### Fixed
+
+- Install the CLI on Windows runners ([#444](https://github.com/jdx/packslip/pull/444))
+- Write working provenance links on Windows runners ([#445](https://github.com/jdx/packslip/pull/445))
+
 ## [1.13.0](https://github.com/jdx/packslip/compare/v1.12.2..v1.13.0) - 2026-12-25
 
 ### 🚀 Features
