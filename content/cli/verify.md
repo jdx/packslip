@@ -41,7 +41,7 @@ Then check that the verified project and version are the ones you meant. A relea
   Unlike an identity prefix of the repository, it also matches a reusable workflow of another repository that the repository's run called. A GitHub or GitLab repository name in it matches in any case. Needs --issuer. Conflicts with --identity and --identity-prefix.
 - **`--environment <ENVIRONMENT>`** — Require the certificate to record this deployment environment, such as release: the GitHub or GitLab environment of the CI job that signed
 
-  The name matches exactly. Any repository can have an environment of the same name, so for a domain project also name the repository with --source-repository and --issuer, or pass --pin. Conflicts with --pubkey.
+  The name matches exactly. Any repository can have an environment of the same name, so for a domain project also pass --issuer with --source-repository or --pin. Conflicts with --pubkey.
 - **`--pin <PIN>`** — Require this signer fingerprint (ps1_...), as `packslip pin` prints it
 - **`--allow-other-repository`** — Accept a keyless signer outside the project's repository, such as a repackager's
 

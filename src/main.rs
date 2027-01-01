@@ -1844,9 +1844,8 @@ struct Verify {
     /// release: the GitHub or GitLab environment of the CI job that signed
     ///
     /// The name matches exactly. Any repository can have an environment of the
-    /// same name, so for a domain project also name the repository with
-    /// --source-repository and --issuer, or pass --pin. Conflicts with
-    /// --pubkey.
+    /// same name, so for a domain project also pass --issuer with
+    /// --source-repository or --pin. Conflicts with --pubkey.
     #[usage(long, help_heading = "Trust")]
     environment: Option<String>,
     /// Require this signer fingerprint (ps1_...), as `packslip pin` prints it
