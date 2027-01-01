@@ -87,7 +87,7 @@ enum Commands {
     Show(Show),
     #[usage(hide)]
     Usage(Usage),
-    Verify(Verify),
+    Verify(Box<Verify>),
     Version(Version),
 }
 
@@ -1767,9 +1767,9 @@ fn parse_duration(s: &str) -> Result<std::time::Duration> {
 /// never replace it. A domain project, one named after a host such as
 /// mytool.example.com, has no such policy, so pass --issuer with --identity,
 /// --identity-prefix, --source-repository, or --pin. --pubkey verifies a
-/// key-signed release instead. --source-repository and --pin add checks, and
-/// --allow-other-repository accepts a signer outside the project's
-/// repository, such as a repackager's.
+/// key-signed release instead. --source-repository, --environment, and --pin
+/// add checks, and --allow-other-repository accepts a signer outside the
+/// project's repository, such as a repackager's.
 ///
 /// Then check that the verified project and version are the ones you meant.
 /// A release list's expiry and sequence are not checked. See
@@ -1840,6 +1840,14 @@ struct Verify {
     /// Needs --issuer. Conflicts with --identity and --identity-prefix.
     #[usage(long, help_heading = "Trust")]
     source_repository: Option<String>,
+    /// Require the certificate to record this deployment environment, such as
+    /// release: the GitHub or GitLab environment of the CI job that signed
+    ///
+    /// The name matches exactly. Any repository can have an environment of the
+    /// same name, so for a domain project also pass --issuer with
+    /// --source-repository or --pin. Conflicts with --pubkey.
+    #[usage(long, help_heading = "Trust")]
+    environment: Option<String>,
     /// Require this signer fingerprint (ps1_...), as `packslip pin` prints it
     #[usage(long, help_heading = "Trust")]
     pin: Option<String>,
@@ -1935,6 +1943,11 @@ impl RunWith<BinInfo> for Verify {
                         "--pin is the fingerprint of a certificate's repository; a key has none. Use --pubkey alone"
                     );
                 }
+                if self.environment.is_some() {
+                    bail!(
+                        "--environment is the CI environment a certificate records; a key has none. Use --pubkey alone"
+                    );
+                }
                 if self.allow_other_repository {
                     bail!(
                         "--allow-other-repository is about a certificate's repository; a key has none. Use --pubkey alone"
@@ -1992,14 +2005,17 @@ impl RunWith<BinInfo> for Verify {
                     // The list verified, so its certificate's record of the
                     // repository is the one Fulcio issued.
                     let source = sigstore::source_repository(&text)?;
+                    let environment = sigstore::deployment_environment(&text)?;
                     if keyless
-                        && let Err(err) = self.check_signer(
-                            &list.project,
-                            &verified.key_id,
-                            verified.issuer.as_deref(),
-                            source.as_ref(),
-                            want_fingerprint.as_ref(),
-                        )
+                        && let Err(err) = self
+                            .check_signer(
+                                &list.project,
+                                &verified.key_id,
+                                verified.issuer.as_deref(),
+                                source.as_ref(),
+                                want_fingerprint.as_ref(),
+                            )
+                            .and_then(|()| self.check_environment(environment.as_deref()))
                     {
                         eprintln!("verification failed: {err}");
                         std::process::exit(1)
@@ -2039,14 +2055,17 @@ impl RunWith<BinInfo> for Verify {
                 // The bundle verified, so its certificate's record of the
                 // repository is the one Fulcio issued.
                 let source = sigstore::source_repository(&text)?;
+                let environment = sigstore::deployment_environment(&text)?;
                 if keyless
-                    && let Err(err) = self.check_signer(
-                        &verified.project,
-                        &verified.key_id,
-                        verified.issuer.as_deref(),
-                        source.as_ref(),
-                        want_fingerprint.as_ref(),
-                    )
+                    && let Err(err) = self
+                        .check_signer(
+                            &verified.project,
+                            &verified.key_id,
+                            verified.issuer.as_deref(),
+                            source.as_ref(),
+                            want_fingerprint.as_ref(),
+                        )
+                        .and_then(|()| self.check_environment(environment.as_deref()))
                 {
                     eprintln!("verification failed: {err}");
                     std::process::exit(1)
@@ -2150,6 +2169,23 @@ impl Verify {
         Ok(())
     }
 
+    /// Whether a verified certificate records the --environment the user
+    /// passed, if any.
+    fn check_environment(&self, recorded: Option<&str>) -> std::result::Result<(), String> {
+        let Some(want) = self.environment.as_deref() else {
+            return Ok(());
+        };
+        match recorded {
+            Some(recorded) if recorded == want => Ok(()),
+            Some(recorded) => Err(format!(
+                "the certificate's deployment environment is {recorded}, expected {want}"
+            )),
+            None => Err(format!(
+                "the certificate records no deployment environment, expected {want}"
+            )),
+        }
+    }
+
     /// The trust flags passed that narrow a keyless signer's policy, for a
     /// refusal to name.
     fn narrowing_flags(&self) -> Vec<&'static str> {
@@ -2158,6 +2194,7 @@ impl Verify {
             ("--identity-prefix", self.identity_prefix.is_some()),
             ("--issuer", self.issuer.is_some()),
             ("--source-repository", self.source_repository.is_some()),
+            ("--environment", self.environment.is_some()),
             ("--pin", self.pin.is_some()),
         ]
         .into_iter()
@@ -2700,6 +2737,7 @@ mod signer_tests {
             identity_prefix: None,
             issuer: Some(GITHUB_ISSUER.into()),
             source_repository: source_repository.map(str::to_string),
+            environment: None,
             pin: None,
             allow_other_repository,
             allow_unlogged: false,

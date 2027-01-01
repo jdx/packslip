@@ -834,6 +834,43 @@ const SOURCE_REPOSITORY_OWNER_URI: &str = "1.3.6.1.4.1.57264.1.16";
 /// Fulcio's Source Repository Owner Identifier extension: GitHub's
 /// `repository_owner_id`, GitLab's `namespace_id`.
 const SOURCE_REPOSITORY_OWNER_ID: &str = "1.3.6.1.4.1.57264.1.17";
+/// Fulcio's Deployment Environment extension: the `environment` claim of
+/// the forge's OIDC token.
+const DEPLOYMENT_ENVIRONMENT: &str = "1.3.6.1.4.1.57264.1.23";
+
+/// The text a DER certificate records in one of Fulcio's extensions, or none
+/// when it lacks the extension. Fulcio encodes these as DER UTF8Strings inside
+/// the extension's octet string. An empty value means the forge had none to
+/// give.
+fn extension_text(cert: &x509_cert::Certificate, oid: &str) -> Result<Option<String>, Error> {
+    use x509_cert::der::Decode as _;
+    use x509_cert::der::asn1::Utf8StringRef;
+    use x509_cert::der::oid::ObjectIdentifier;
+
+    let oid = ObjectIdentifier::new_unwrap(oid);
+    let Some(ext) = cert
+        .tbs_certificate()
+        .extensions()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .find(|e| e.extn_id == oid)
+    else {
+        return Ok(None);
+    };
+    let text = Utf8StringRef::from_der(ext.extn_value.as_bytes()).map_err(|e| {
+        Error::Verification(format!("certificate extension {oid} is malformed: {e}"))
+    })?;
+    Ok(Some(text.as_str().to_string()).filter(|s| !s.is_empty()))
+}
+
+/// Parse a DER certificate, verifying nothing.
+fn parse_certificate(der: &[u8]) -> Result<x509_cert::Certificate, Error> {
+    use x509_cert::der::Decode as _;
+
+    x509_cert::Certificate::from_der(der)
+        .map_err(|e| Error::Verification(format!("certificate does not parse: {e}")))
+}
 
 /// The repository a keyless signer's CI run was based on, as Fulcio
 /// recorded it in the certificate from the forge's OIDC token.
@@ -902,29 +939,8 @@ impl SourceRepository {
     /// The source repository a DER certificate records, or none when it has
     /// no Source Repository URI extension. Verifies nothing.
     pub fn from_certificate(der: &[u8]) -> Result<Option<SourceRepository>, Error> {
-        use x509_cert::der::Decode as _;
-        use x509_cert::der::asn1::Utf8StringRef;
-        use x509_cert::der::oid::ObjectIdentifier;
-
-        let cert = x509_cert::Certificate::from_der(der)
-            .map_err(|e| Error::Verification(format!("certificate does not parse: {e}")))?;
-        let extensions = cert
-            .tbs_certificate()
-            .extensions()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let value = |oid: &str| -> Result<Option<String>, Error> {
-            let oid = ObjectIdentifier::new_unwrap(oid);
-            let Some(ext) = extensions.iter().find(|e| e.extn_id == oid) else {
-                return Ok(None);
-            };
-            // Fulcio encodes these as DER UTF8Strings inside the extension's
-            // octet string. An empty value means the forge had none to give.
-            let text = Utf8StringRef::from_der(ext.extn_value.as_bytes()).map_err(|e| {
-                Error::Verification(format!("certificate extension {oid} is malformed: {e}"))
-            })?;
-            Ok(Some(text.as_str().to_string()).filter(|s| !s.is_empty()))
-        };
+        let cert = parse_certificate(der)?;
+        let value = |oid: &str| extension_text(&cert, oid);
         let Some(uri) = value(SOURCE_REPOSITORY_URI)? else {
             return Ok(None);
         };
@@ -946,6 +962,21 @@ pub fn source_repository(bundle_json: &str) -> Result<Option<SourceRepository>, 
     let bundle = Bundle::from_json(bundle_json).map_err(|e| Error::BundleJson(e.to_string()))?;
     match bundle.signing_certificate() {
         Some(cert) => SourceRepository::from_certificate(cert.as_bytes()),
+        None => Ok(None),
+    }
+}
+
+/// The deployment environment the signing certificate in a bundle records:
+/// the GitHub or GitLab environment of the CI job that signed. None for a
+/// key-signed bundle or a job without an environment.
+///
+/// Verifies nothing, so authenticate the bundle before trusting the returned
+/// name. Every repository can have an environment of any name, so the name
+/// says something only about a signer whose repository is checked too.
+pub fn deployment_environment(bundle_json: &str) -> Result<Option<String>, Error> {
+    let bundle = Bundle::from_json(bundle_json).map_err(|e| Error::BundleJson(e.to_string()))?;
+    match bundle.signing_certificate() {
+        Some(cert) => extension_text(&parse_certificate(cert.as_bytes())?, DEPLOYMENT_ENVIRONMENT),
         None => Ok(None),
     }
 }
@@ -1210,6 +1241,7 @@ mod tests {
         assert!(bundle.contains("\"publicKey\""), "{bundle}");
         assert_eq!(peek_statement(&bundle).unwrap(), statement);
         assert_eq!(source_repository(&bundle).unwrap(), None);
+        assert_eq!(deployment_environment(&bundle).unwrap(), None);
 
         let public = key.public_key();
         let err = verify(&bundle, &Trust::Key(&public), true, &root).unwrap_err();

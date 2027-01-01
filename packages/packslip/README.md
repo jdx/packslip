@@ -128,6 +128,7 @@ first; an unreadable file rejects with Node.js's own error.
 - No signer fingerprint (`ps1_…`) check, so a repository recreated under the
   same name passes; `packslip verify` can
   [pin a signer with its fingerprint](https://packslip.dev/docs/verifying/#pin-a-signer-with-its-fingerprint).
+- No equivalent of `packslip verify --environment`.
 - No equivalent of `packslip verify --source-repository`, and the result omits
   the certificate's source repository. When a GitHub run calls a reusable
   workflow, the certificate names that workflow, not the caller. So for a
