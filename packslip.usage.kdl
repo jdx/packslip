@@ -622,7 +622,7 @@ Unlike an identity prefix of the repository, it also matches a reusable workflow
         long_help #"""
 Require the certificate to record this deployment environment, such as release: the GitHub or GitLab environment of the CI job that signed
 
-The name matches exactly. Any repository can have an environment of the same name, so for a domain project also name the repository with --source-repository, --identity, or --identity-prefix. Conflicts with --pubkey.
+The name matches exactly. Any repository can have an environment of the same name, so for a domain project also name the repository with --source-repository and --issuer, or pass --pin. Conflicts with --pubkey.
 """#
         arg <ENVIRONMENT>
     }

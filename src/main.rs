@@ -1845,7 +1845,7 @@ struct Verify {
     ///
     /// The name matches exactly. Any repository can have an environment of the
     /// same name, so for a domain project also name the repository with
-    /// --source-repository, --identity, or --identity-prefix. Conflicts with
+    /// --source-repository and --issuer, or pass --pin. Conflicts with
     /// --pubkey.
     #[usage(long, help_heading = "Trust")]
     environment: Option<String>,
